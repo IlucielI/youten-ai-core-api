@@ -1,14 +1,18 @@
 package youtube_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"code-base-golang/internal/adapters/youtube"
+	"code-base-golang/internal/dtos"
+	"code-base-golang/internal/services"
 )
 
 func TestYouTube_IsYouTubeURL(t *testing.T) {
@@ -439,5 +443,299 @@ func TestYouTube_NewExtractor_MaxAudioSizeBytes(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mockYTAudioExtractor struct {
+	err error
+}
+
+func (m *mockYTAudioExtractor) ExtractMonoAudio(ctx context.Context, input io.Reader, filename string) (*dtos.AudioExtractionResult, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	_, _ = io.ReadAll(input)
+	mp3Data := []byte("fake-mp3-audio-from-video")
+	return &dtos.AudioExtractionResult{
+		Reader:          io.NopCloser(bytes.NewReader(mp3Data)),
+		Format:          "mp3",
+		DurationSeconds: 120.5,
+		SizeBytes:       int64(len(mp3Data)),
+	}, nil
+}
+
+type mockYTVisualExtractor struct {
+	keyframes []dtos.ExtractedKeyframe
+	err       error
+}
+
+func (m *mockYTVisualExtractor) ExtractKeyframes(ctx context.Context, input io.Reader, filename string, opts dtos.KeyframeExtractionOptions) ([]dtos.ExtractedKeyframe, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	_, _ = io.ReadAll(input)
+	return m.keyframes, nil
+}
+
+func TestYouTube_ExtractMedia_VideoAndKeyframes_TempVideoCleanup(t *testing.T) {
+	tempDir := t.TempDir()
+	fakeBin := filepath.Join(tempDir, "yt-dlp")
+	argsCapture := filepath.Join(tempDir, "captured_format.txt")
+
+	script := `#!/bin/sh
+outDir=""
+fmt=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o)
+      outDir=$(dirname "$2")
+      shift 2
+      ;;
+    -f)
+      fmt="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+printf '%s' "$fmt" > "` + argsCapture + `"
+if [ -n "$outDir" ]; then
+  echo '{"id":"dQw4w9WgXcQ","title":"Test Video 720p","duration":125}' > "$outDir/video.info.json"
+  echo -n "fake-720p-mp4-video-payload" > "$outDir/video.mp4"
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+		t.Fatalf("failed to write fake binary: %v", err)
+	}
+
+	jobTempDir := filepath.Join(tempDir, "jobs")
+	if err := os.MkdirAll(jobTempDir, 0755); err != nil {
+		t.Fatalf("failed to create jobTempDir: %v", err)
+	}
+
+	mockVisual := &mockYTVisualExtractor{
+		keyframes: []dtos.ExtractedKeyframe{
+			{TimestampSeconds: 1.5, ImageBytes: []byte("jpeg-frame-1"), MimeType: "image/jpeg", SequenceOrder: 1},
+			{TimestampSeconds: 15.0, ImageBytes: []byte("jpeg-frame-2"), MimeType: "image/jpeg", SequenceOrder: 2},
+		},
+	}
+
+	ext, err := youtube.NewExtractorWithConfig(youtube.Config{
+		BinaryPath:      fakeBin,
+		TempDir:         jobTempDir,
+		AudioExtractor:  &mockYTAudioExtractor{},
+		VisualExtractor: mockVisual,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Verify VideoMediaLinkExtractor interface satisfaction
+	var _ services.VideoMediaLinkExtractor = ext
+
+	extracted, err := ext.ExtractMedia(context.Background(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dtos.KeyframeExtractionOptions{
+		TargetWidth: 1280,
+	})
+	if err != nil {
+		t.Fatalf("ExtractMedia failed: %v", err)
+	}
+	defer extracted.Close()
+
+	// 1. Verify temporary downloaded video directory was deleted immediately before ExtractMedia returned
+	entries, err := os.ReadDir(jobTempDir)
+	if err != nil {
+		t.Fatalf("failed to read jobTempDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected temporary video directory to be deleted immediately, found %d entries", len(entries))
+	}
+
+	// 2. Verify <=720p format selection was passed to yt-dlp
+	capturedFmt, err := os.ReadFile(argsCapture)
+	if err != nil {
+		t.Fatalf("failed to read captured format: %v", err)
+	}
+	if string(capturedFmt) != youtube.VideoFormatSelector720p {
+		t.Errorf("expected format selector %q, got %q", youtube.VideoFormatSelector720p, string(capturedFmt))
+	}
+	if !strings.Contains(string(capturedFmt), "height<=720") {
+		t.Errorf("expected format selector to enforce height<=720, got %q", string(capturedFmt))
+	}
+
+	// 3. Verify audio and keyframes were both extracted
+	if extracted.Audio == nil {
+		t.Fatal("expected non-nil Audio")
+	}
+	if extracted.Audio.Filename != "youtube_dQw4w9WgXcQ.mp3" {
+		t.Errorf("expected filename youtube_dQw4w9WgXcQ.mp3, got %q", extracted.Audio.Filename)
+	}
+	if extracted.Audio.Title != "Test Video 720p" {
+		t.Errorf("expected title 'Test Video 720p', got %q", extracted.Audio.Title)
+	}
+	if len(extracted.Keyframes) != 2 {
+		t.Fatalf("expected 2 keyframes, got %d", len(extracted.Keyframes))
+	}
+	if extracted.Keyframes[0].MimeType != "image/jpeg" {
+		t.Errorf("expected image/jpeg keyframe, got %q", extracted.Keyframes[0].MimeType)
+	}
+}
+
+func TestYouTube_ExtractMedia_GracefulFallbackToAudioOnly(t *testing.T) {
+	t.Run("visual disabled degrades to audio-only", func(t *testing.T) {
+		tempDir := t.TempDir()
+		fakeBin := filepath.Join(tempDir, "yt-dlp")
+		script := `#!/bin/sh
+outDir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) outDir=$(dirname "$2"); shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$outDir" ]; then
+  echo '{"id":"dQw4w9WgXcQ","title":"Audio Fallback","duration":60}' > "$outDir/audio.info.json"
+  echo -n "audio-only-bytes" > "$outDir/audio.m4a"
+fi
+exit 0
+`
+		if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+			t.Fatalf("failed to write fake binary: %v", err)
+		}
+
+		ext, err := youtube.NewExtractorWithConfig(youtube.Config{
+			BinaryPath:    fakeBin,
+			TempDir:       tempDir,
+			DisableVisual: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		extracted, err := ext.ExtractMedia(context.Background(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dtos.KeyframeExtractionOptions{})
+		if err != nil {
+			t.Fatalf("ExtractMedia failed: %v", err)
+		}
+		defer extracted.Close()
+
+		if extracted.Audio == nil || extracted.Audio.ContentType != "audio/m4a" {
+			t.Fatalf("expected audio/m4a fallback, got %+v", extracted.Audio)
+		}
+		if len(extracted.Keyframes) != 0 {
+			t.Errorf("expected 0 keyframes on audio-only fallback, got %d", len(extracted.Keyframes))
+		}
+	})
+
+	t.Run("visual extractor error still returns audio and cleans temp video", func(t *testing.T) {
+		tempDir := t.TempDir()
+		fakeBin := filepath.Join(tempDir, "yt-dlp")
+		script := `#!/bin/sh
+outDir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) outDir=$(dirname "$2"); shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$outDir" ]; then
+  echo '{"id":"dQw4w9WgXcQ","title":"Visual Err Video","duration":60}' > "$outDir/video.info.json"
+  echo -n "video-bytes" > "$outDir/video.mp4"
+fi
+exit 0
+`
+		if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+			t.Fatalf("failed to write fake binary: %v", err)
+		}
+
+		jobTempDir := filepath.Join(tempDir, "jobs")
+		_ = os.MkdirAll(jobTempDir, 0755)
+
+		ext, err := youtube.NewExtractorWithConfig(youtube.Config{
+			BinaryPath:      fakeBin,
+			TempDir:         jobTempDir,
+			AudioExtractor:  &mockYTAudioExtractor{},
+			VisualExtractor: &mockYTVisualExtractor{err: errors.New("ffmpeg failed")},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		extracted, err := ext.ExtractMedia(context.Background(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dtos.KeyframeExtractionOptions{})
+		if err != nil {
+			t.Fatalf("ExtractMedia failed: %v", err)
+		}
+		defer extracted.Close()
+
+		entries, _ := os.ReadDir(jobTempDir)
+		if len(entries) != 0 {
+			t.Errorf("expected temp video dir to be cleaned up, found %d entries", len(entries))
+		}
+		if extracted.Audio == nil {
+			t.Fatal("expected non-nil Audio")
+		}
+		if len(extracted.Keyframes) != 0 {
+			t.Errorf("expected 0 keyframes when visual extractor fails, got %d", len(extracted.Keyframes))
+		}
+	})
+
+	t.Run("video format failure falls back to ExtractAudio", func(t *testing.T) {
+		tempDir := t.TempDir()
+		fakeBin := filepath.Join(tempDir, "yt-dlp")
+		script := `#!/bin/sh
+outDir=""
+fmt=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) outDir=$(dirname "$2"); shift 2 ;;
+    -f) fmt="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$fmt" in
+  *height*)
+    exit 1
+    ;;
+esac
+if [ -n "$outDir" ]; then
+  echo '{"id":"dQw4w9WgXcQ","title":"Audio Fallback","duration":45}' > "$outDir/audio.info.json"
+  echo -n "audio-only-fallback" > "$outDir/audio.m4a"
+fi
+exit 0
+`
+		if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+			t.Fatalf("failed to write fake binary: %v", err)
+		}
+
+		jobTempDir := filepath.Join(tempDir, "jobs")
+		_ = os.MkdirAll(jobTempDir, 0755)
+
+		ext, err := youtube.NewExtractorWithConfig(youtube.Config{
+			BinaryPath:      fakeBin,
+			TempDir:         jobTempDir,
+			AudioExtractor:  &mockYTAudioExtractor{},
+			VisualExtractor: &mockYTVisualExtractor{},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		extracted, err := ext.ExtractMedia(context.Background(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dtos.KeyframeExtractionOptions{})
+		if err != nil {
+			t.Fatalf("ExtractMedia fallback failed: %v", err)
+		}
+		if extracted.Audio == nil || extracted.Audio.ContentType != "audio/m4a" {
+			t.Fatalf("expected audio/m4a fallback, got %+v", extracted.Audio)
+		}
+		if len(extracted.Keyframes) != 0 {
+			t.Errorf("expected 0 keyframes on fallback, got %d", len(extracted.Keyframes))
+		}
+		_ = extracted.Close()
+
+		entries, _ := os.ReadDir(jobTempDir)
+		if len(entries) != 0 {
+			t.Errorf("expected jobTempDir empty after Close, found %d entries", len(entries))
+		}
+	})
 }
 

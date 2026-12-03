@@ -76,3 +76,23 @@ func (c *CompositeMediaLinkExtractor) ExtractAudio(ctx context.Context, rawURL s
 	}
 	return nil, ErrInvalidMediaURL
 }
+
+// ExtractMedia extracts both audio and local video keyframes from rawURL using the matching
+// delegate. If the delegate does not implement VideoMediaLinkExtractor, it gracefully falls
+// back to ExtractAudio.
+func (c *CompositeMediaLinkExtractor) ExtractMedia(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error) {
+	ext := c.findExtractor(rawURL)
+	if ext == nil {
+		return nil, ErrInvalidMediaURL
+	}
+	if videoExt, ok := ext.(VideoMediaLinkExtractor); ok {
+		return videoExt.ExtractMedia(ctx, rawURL, opts)
+	}
+	audio, err := ext.ExtractAudio(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return &dtos.ExtractedMedia{Audio: audio}, nil
+}
+
+var _ VideoMediaLinkExtractor = (*CompositeMediaLinkExtractor)(nil)

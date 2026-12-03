@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -479,4 +480,192 @@ func TestExtractor_FetchMetadata_AccessDenied(t *testing.T) {
 	if !errors.Is(err, services.ErrMediaAccessDenied) {
 		t.Errorf("expected ErrMediaAccessDenied, got: %v", err)
 	}
+}
+
+type mockDriveVisualExtractor struct {
+	keyframes []dtos.ExtractedKeyframe
+	err       error
+	seenBytes []byte
+}
+
+func (m *mockDriveVisualExtractor) ExtractKeyframes(ctx context.Context, input io.Reader, filename string, opts dtos.KeyframeExtractionOptions) ([]dtos.ExtractedKeyframe, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	data, _ := io.ReadAll(input)
+	m.seenBytes = data
+	return m.keyframes, nil
+}
+
+func TestExtractor_ExtractMedia_VideoAndKeyframes_TempFileCleanup(t *testing.T) {
+	isolatedTmp := t.TempDir()
+	t.Setenv("TMPDIR", isolatedTmp)
+
+	fakeVideoPayload := "fake-720p-gdrive-video-stream-payload"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="demo_720p.mp4"`)
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(fakeVideoPayload))
+	}))
+	defer server.Close()
+
+	mockVisual := &mockDriveVisualExtractor{
+		keyframes: []dtos.ExtractedKeyframe{
+			{TimestampSeconds: 2.0, ImageBytes: []byte("jpeg-1"), MimeType: "image/jpeg", SequenceOrder: 1},
+			{TimestampSeconds: 12.5, ImageBytes: []byte("jpeg-2"), MimeType: "image/jpeg", SequenceOrder: 2},
+		},
+	}
+
+	ext := googledrive.NewExtractorForTest(server.URL, googledrive.Config{
+		Transport:       server.Client().Transport,
+		AudioExtractor:  &mockAudioConverter{available: true, duration: 95.0},
+		VisualExtractor: mockVisual,
+	})
+
+	var _ services.VideoMediaLinkExtractor = ext
+
+	targetURL := "https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view"
+	extracted, err := ext.ExtractMedia(context.Background(), targetURL, dtos.KeyframeExtractionOptions{TargetWidth: 1280})
+	if err != nil {
+		t.Fatalf("ExtractMedia failed: %v", err)
+	}
+	defer extracted.Close()
+
+	// Verify temporary downloaded video file was deleted immediately before ExtractMedia returned
+	entries, err := os.ReadDir(isolatedTmp)
+	if err != nil {
+		t.Fatalf("failed to read isolatedTmp: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected temp video file to be deleted immediately, found %d entries", len(entries))
+	}
+
+	if extracted.Audio == nil {
+		t.Fatal("expected non-nil Audio")
+	}
+	if extracted.Audio.Filename != "demo_720p.mp3" {
+		t.Errorf("expected demo_720p.mp3, got %q", extracted.Audio.Filename)
+	}
+	if extracted.Audio.DurationSeconds != 95.0 {
+		t.Errorf("expected duration 95.0, got %v", extracted.Audio.DurationSeconds)
+	}
+	if len(extracted.Keyframes) != 2 {
+		t.Fatalf("expected 2 keyframes, got %d", len(extracted.Keyframes))
+	}
+	if string(mockVisual.seenBytes) != fakeVideoPayload {
+		t.Errorf("expected visual extractor to receive rewound video payload %q, got %q", fakeVideoPayload, string(mockVisual.seenBytes))
+	}
+}
+
+func TestExtractor_ExtractMedia_GracefulFallbackToAudioOnly(t *testing.T) {
+	t.Run("visual disabled returns audio-only and cleans temp video", func(t *testing.T) {
+		isolatedTmp := t.TempDir()
+		t.Setenv("TMPDIR", isolatedTmp)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Disposition", `attachment; filename="meeting.mp4"`)
+			w.Header().Set("Content-Type", "video/mp4")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("video-bytes"))
+		}))
+		defer server.Close()
+
+		ext := googledrive.NewExtractorForTest(server.URL, googledrive.Config{
+			Transport:      server.Client().Transport,
+			AudioExtractor: &mockAudioConverter{available: true, duration: 30.0},
+			DisableVisual:  true,
+		})
+
+		targetURL := "https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view"
+		extracted, err := ext.ExtractMedia(context.Background(), targetURL, dtos.KeyframeExtractionOptions{})
+		if err != nil {
+			t.Fatalf("ExtractMedia failed: %v", err)
+		}
+		defer extracted.Close()
+
+		entries, _ := os.ReadDir(isolatedTmp)
+		if len(entries) != 0 {
+			t.Errorf("expected temp video deleted, found %d entries", len(entries))
+		}
+		if extracted.Audio == nil || extracted.Audio.Filename != "meeting.mp3" {
+			t.Fatalf("expected meeting.mp3 audio fallback, got %+v", extracted.Audio)
+		}
+		if len(extracted.Keyframes) != 0 {
+			t.Errorf("expected 0 keyframes when visual disabled, got %d", len(extracted.Keyframes))
+		}
+	})
+
+	t.Run("visual extractor error gracefully degrades to audio-only", func(t *testing.T) {
+		isolatedTmp := t.TempDir()
+		t.Setenv("TMPDIR", isolatedTmp)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Disposition", `attachment; filename="meeting.mp4"`)
+			w.Header().Set("Content-Type", "video/mp4")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("video-bytes"))
+		}))
+		defer server.Close()
+
+		ext := googledrive.NewExtractorForTest(server.URL, googledrive.Config{
+			Transport:       server.Client().Transport,
+			AudioExtractor:  &mockAudioConverter{available: true, duration: 30.0},
+			VisualExtractor: &mockDriveVisualExtractor{err: errors.New("ffmpeg unavailable")},
+		})
+
+		targetURL := "https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view"
+		extracted, err := ext.ExtractMedia(context.Background(), targetURL, dtos.KeyframeExtractionOptions{})
+		if err != nil {
+			t.Fatalf("ExtractMedia failed: %v", err)
+		}
+		defer extracted.Close()
+
+		entries, _ := os.ReadDir(isolatedTmp)
+		if len(entries) != 0 {
+			t.Errorf("expected temp video deleted, found %d entries", len(entries))
+		}
+		if extracted.Audio == nil || extracted.Audio.Filename != "meeting.mp3" {
+			t.Fatalf("expected meeting.mp3 audio fallback, got %+v", extracted.Audio)
+		}
+		if len(extracted.Keyframes) != 0 {
+			t.Errorf("expected 0 keyframes on visual error, got %d", len(extracted.Keyframes))
+		}
+	})
+
+	t.Run("audio-only file skips keyframe extraction and cleans temp file on Close", func(t *testing.T) {
+		isolatedTmp := t.TempDir()
+		t.Setenv("TMPDIR", isolatedTmp)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Disposition", `attachment; filename="podcast.mp3"`)
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("mp3-bytes"))
+		}))
+		defer server.Close()
+
+		ext := googledrive.NewExtractorForTest(server.URL, googledrive.Config{
+			Transport:       server.Client().Transport,
+			VisualExtractor: &mockDriveVisualExtractor{keyframes: []dtos.ExtractedKeyframe{{TimestampSeconds: 1.0}}},
+		})
+
+		targetURL := "https://drive.google.com/file/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/view"
+		extracted, err := ext.ExtractMedia(context.Background(), targetURL, dtos.KeyframeExtractionOptions{})
+		if err != nil {
+			t.Fatalf("ExtractMedia failed: %v", err)
+		}
+		if extracted.Audio == nil || extracted.Audio.Filename != "podcast.mp3" {
+			t.Fatalf("expected podcast.mp3, got %+v", extracted.Audio)
+		}
+		if len(extracted.Keyframes) != 0 {
+			t.Errorf("expected 0 keyframes for audio-only file, got %d", len(extracted.Keyframes))
+		}
+		_ = extracted.Close()
+
+		entries, _ := os.ReadDir(isolatedTmp)
+		if len(entries) != 0 {
+			t.Errorf("expected temp audio file deleted after Close, found %d entries", len(entries))
+		}
+	})
 }

@@ -36,6 +36,14 @@ type MediaLinkExtractor interface {
 	ExtractAudio(ctx context.Context, rawURL string) (*dtos.ExtractedAudio, error)
 }
 
+// VideoMediaLinkExtractor is an optional extension interface for MediaLinkExtractor
+// implementations that support downloading a temporary <=720p video stream to extract
+// both audio and local JPEG keyframes, gracefully degrading to audio-only if unavailable.
+type VideoMediaLinkExtractor interface {
+	MediaLinkExtractor
+	ExtractMedia(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error)
+}
+
 // YouTubeExtractor aliases MediaLinkExtractor for backwards compatibility.
 type YouTubeExtractor = MediaLinkExtractor
 

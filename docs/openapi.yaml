@@ -1808,6 +1808,42 @@ paths:
               schema:
                 $ref: '#/components/schemas/BaseResponse'
 
+  /v1/recordings/{id}/keyframes:
+    get:
+      tags: [Recordings]
+      summary: Get Recording Video Keyframes
+      description: Retrieves extracted video keyframes for a recording with presigned S3 image URLs. Supports authenticated owner, guest ownership token, or active share token.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: token
+          in: query
+          required: false
+          description: Optional guest ownership token or share token
+          schema:
+            type: string
+        - name: x-ownership-token
+          in: header
+          required: false
+          description: Optional guest ownership token or share token
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Video keyframes retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingKeyframesResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /v1/recordings/{id}/claim:
     post:
       tags: [Recordings]
@@ -1894,6 +1930,27 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecordingDetailResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/recordings/shared/{token}/keyframes:
+    get:
+      tags: [Collaboration]
+      summary: Get Shared Recording Video Keyframes (Public)
+      description: Retrieves extracted video keyframes with presigned S3 image URLs for a publicly shared recording.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Shared recording video keyframes retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingKeyframesResponse'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -3626,6 +3683,59 @@ components:
                   type: string
                 is_share_enabled:
                   type: boolean
+
+    VideoKeyframeResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        recording_id:
+          type: string
+          format: uuid
+        timestamp_seconds:
+          type: number
+          format: double
+          example: 125.5
+        timestamp_formatted:
+          type: string
+          example: "02:05"
+        s3_image_url:
+          type: string
+          format: uri
+          description: Presigned S3 URL for the keyframe image
+        cue_type:
+          type: string
+          example: SLIDE
+        title:
+          type: string
+        extracted_text:
+          type: string
+        visual_summary:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        confidence:
+          type: number
+          format: double
+          example: 0.95
+        sequence_order:
+          type: integer
+          example: 1
+        created_at:
+          type: string
+          format: date-time
+
+    RecordingKeyframesResponse:
+      allOf:
+        - $ref: '#/components/schemas/BaseResponse'
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: '#/components/schemas/VideoKeyframeResponse'
 
     PaginatedRecordingsResponse:
       allOf:

@@ -653,3 +653,245 @@ func TestService_PollRecordingProgress_NotFound(t *testing.T) {
 		t.Fatalf("expected ErrRecordNotFound, got %v", err)
 	}
 }
+
+func TestService_GetRecordingKeyframes_NotFound(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	_, err := svc.GetRecordingKeyframes(context.Background(), recID, "")
+	if !errors.Is(err, constants.ErrRecordingNotFound) {
+		t.Fatalf("expected ErrRecordingNotFound, got %v", err)
+	}
+}
+
+func TestService_GetRecordingKeyframes_Forbidden_UnauthenticatedNoToken(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
+			AddRow(recID, "secret-token", true))
+
+	_, err := svc.GetRecordingKeyframes(context.Background(), recID, "")
+	if !errors.Is(err, constants.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+}
+
+func TestService_GetRecordingKeyframes_Forbidden_DifferentUser(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	ownerID := uuid.New()
+	callerID := uuid.New()
+
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: callerID})
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "ownership_token", "is_guest"}).
+			AddRow(recID, ownerID, "owner-token", false))
+
+	_, err := svc.GetRecordingKeyframes(ctx, recID, "")
+	if !errors.Is(err, constants.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+}
+
+func TestService_GetRecordingKeyframes_Success_AuthenticatedOwner(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	ownerID := uuid.New()
+	kfID := uuid.New()
+	now := time.Now()
+
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: ownerID})
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "is_guest"}).
+			AddRow(recID, ownerID, false))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "recording_id", "timestamp_seconds", "s3_image_url", "cue_type",
+			"title", "extracted_text", "visual_summary", "metadata", "confidence", "sequence_order", "created_at",
+		}).AddRow(
+			kfID, recID, 125.0, "recordings/"+recID.String()+"/keyframes/kf_1.webp", "SLIDE",
+			"Q4 Roadmap", "Revenue +25%", "Slide showing Q4 milestones", []byte(`{"platform":"google_meet","active_speaker":"Alice"}`), 0.95, 1, now,
+		))
+
+	resp, err := svc.GetRecordingKeyframes(ctx, recID, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp) != 1 {
+		t.Fatalf("expected 1 keyframe, got %d", len(resp))
+	}
+	if resp[0].ID != kfID {
+		t.Errorf("expected keyframe ID %s, got %s", kfID, resp[0].ID)
+	}
+	if resp[0].TimestampFormatted != "02:05" {
+		t.Errorf("expected TimestampFormatted '02:05', got %q", resp[0].TimestampFormatted)
+	}
+	if resp[0].S3ImageURL != "https://mock.storage/get" {
+		t.Errorf("expected presigned URL 'https://mock.storage/get', got %q", resp[0].S3ImageURL)
+	}
+	if resp[0].Metadata["platform"] != "google_meet" {
+		t.Errorf("expected metadata platform 'google_meet', got %v", resp[0].Metadata["platform"])
+	}
+}
+
+func TestService_GetRecordingKeyframes_Success_GuestOwnershipToken(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	kfID := uuid.New()
+	now := time.Now()
+	guestToken := "guest-token-abc"
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
+			AddRow(recID, guestToken, true))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "recording_id", "timestamp_seconds", "s3_image_url", "cue_type",
+			"title", "extracted_text", "visual_summary", "metadata", "confidence", "sequence_order", "created_at",
+		}).AddRow(
+			kfID, recID, 10.0, "https://cdn.example.com/kf.webp", "SCREEN_SHARE",
+			"Demo", "", "Live code demo", nil, 0.9, 0, now,
+		))
+
+	resp, err := svc.GetRecordingKeyframes(context.Background(), recID, guestToken)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp) != 1 {
+		t.Fatalf("expected 1 keyframe, got %d", len(resp))
+	}
+	if resp[0].S3ImageURL != "https://cdn.example.com/kf.webp" {
+		t.Errorf("expected direct URL preserved, got %q", resp[0].S3ImageURL)
+	}
+	if resp[0].Metadata != nil {
+		t.Errorf("expected nil metadata for empty/null column, got %v", resp[0].Metadata)
+	}
+}
+
+func TestService_GetRecordingKeyframes_Success_PresignErrorFallback(t *testing.T) {
+	svc, mock, storage, _ := setupRecordingTestService(t)
+	storage.presignErr = errors.New("s3 unavailable")
+	recID := uuid.New()
+	ownerID := uuid.New()
+	kfID := uuid.New()
+	rawKey := "recordings/" + recID.String() + "/keyframes/kf_1.webp"
+
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: ownerID})
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "is_guest"}).
+			AddRow(recID, ownerID, false))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "recording_id", "timestamp_seconds", "s3_image_url", "cue_type", "sequence_order",
+		}).AddRow(kfID, recID, 5.0, rawKey, "SLIDE", 0))
+
+	resp, err := svc.GetRecordingKeyframes(ctx, recID, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp) != 1 || resp[0].S3ImageURL != rawKey {
+		t.Errorf("expected fallback to raw key %q, got %+v", rawKey, resp)
+	}
+}
+
+func TestService_GetRecordingKeyframes_Success_EmptyList(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	ownerID := uuid.New()
+
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: ownerID})
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "is_guest"}).
+			AddRow(recID, ownerID, false))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	resp, err := svc.GetRecordingKeyframes(ctx, recID, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp == nil || len(resp) != 0 {
+		t.Fatalf("expected non-nil empty slice, got %#v", resp)
+	}
+}
+
+func TestService_GetSharedRecordingKeyframes_EmptyToken(t *testing.T) {
+	svc, _, _, _ := setupRecordingTestService(t)
+	_, err := svc.GetSharedRecordingKeyframes(context.Background(), "   ")
+	if !errors.Is(err, constants.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestService_GetSharedRecordingKeyframes_NotFoundOrDisabled(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE \(share_token = \$1 AND is_share_enabled = TRUE\) AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs("disabled-token", 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	_, err := svc.GetSharedRecordingKeyframes(context.Background(), "disabled-token")
+	if !errors.Is(err, constants.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestService_GetSharedRecordingKeyframes_Success(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	kfID := uuid.New()
+	now := time.Now()
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE \(share_token = \$1 AND is_share_enabled = TRUE\) AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs("valid-share-token", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "is_share_enabled", "share_token"}).
+			AddRow(recID, true, "valid-share-token"))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "recording_id", "timestamp_seconds", "s3_image_url", "cue_type",
+			"title", "extracted_text", "visual_summary", "metadata", "confidence", "sequence_order", "created_at",
+		}).AddRow(
+			kfID, recID, 62.0, "recordings/"+recID.String()+"/keyframes/kf_0.webp", "SLIDE",
+			"Intro", "Agenda", "Opening slide", []byte(`{"slide":1}`), 0.99, 0, now,
+		))
+
+	resp, err := svc.GetSharedRecordingKeyframes(context.Background(), "valid-share-token")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp) != 1 {
+		t.Fatalf("expected 1 keyframe, got %d", len(resp))
+	}
+	if resp[0].S3ImageURL != "https://mock.storage/get" {
+		t.Errorf("expected presigned URL, got %q", resp[0].S3ImageURL)
+	}
+	if resp[0].TimestampFormatted != "01:02" {
+		t.Errorf("expected '01:02', got %q", resp[0].TimestampFormatted)
+	}
+}

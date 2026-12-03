@@ -134,3 +134,20 @@ func (c *Controllers) GetSharedRecording(ctx *gin.Context) {
 
 	c.respondOK(ctx, "shared recording retrieved successfully", resp)
 }
+
+// GetSharedRecordingKeyframes handles public retrieval of video keyframes for a shared recording.
+func (c *Controllers) GetSharedRecordingKeyframes(ctx *gin.Context) {
+	token := strings.TrimSpace(ctx.Param("token"))
+	if token == "" {
+		c.wrapError(ctx, constants.ErrNotFound)
+		return
+	}
+
+	resp, err := c.svc.GetSharedRecordingKeyframes(ctx.Request.Context(), token)
+	if err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondOK(ctx, "shared recording keyframes retrieved successfully", resp)
+}

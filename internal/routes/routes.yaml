@@ -363,6 +363,12 @@ routes:
     handler: GetRecordingDetail
     auth: true
 
+  # Retrieve extracted video keyframes with presigned S3 image URLs.
+  - method: GET
+    path: /v1/recordings/:id/keyframes
+    handler: GetRecordingKeyframes
+    auth: true
+
   # List and filter the authenticated user's recordings.
   - method: GET
     path: /v1/recordings
@@ -398,6 +404,12 @@ routes:
   - method: GET
     path: /v1/recordings/shared/:token
     handler: GetSharedRecording
+    auth: true
+
+  # Public read-only shared recording keyframes.
+  - method: GET
+    path: /v1/recordings/shared/:token/keyframes
+    handler: GetSharedRecordingKeyframes
     auth: true
 
   # Stream real-time pipeline progress via SSE.

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
@@ -591,5 +592,80 @@ func TestControllers_GetSharedRecording_Success(t *testing.T) {
 	}
 	if len(resp.Data.Segments) != 1 {
 		t.Errorf("expected 1 segment, got %d", len(resp.Data.Segments))
+	}
+}
+
+func TestControllers_GetSharedRecordingKeyframes_EmptyToken(t *testing.T) {
+	ctrls, _, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "token", Value: "  "}}
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/shared/%20/keyframes", nil)
+
+	ctrls.GetSharedRecordingKeyframes(c)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found, got %d", w.Code)
+	}
+}
+
+func TestControllers_GetSharedRecordingKeyframes_NotFound(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "token", Value: "non-existent-token"}}
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/shared/non-existent-token/keyframes", nil)
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE \(share_token = \$1 AND is_share_enabled = TRUE\) AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs("non-existent-token", 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	ctrls.GetSharedRecordingKeyframes(c)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found, got %d", w.Code)
+	}
+}
+
+func TestControllers_GetSharedRecordingKeyframes_Success(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	kfID := uuid.New()
+	now := time.Now()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "token", Value: "valid-share-token"}}
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/shared/valid-share-token/keyframes", nil)
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE \(share_token = \$1 AND is_share_enabled = TRUE\) AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs("valid-share-token", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "is_share_enabled", "share_token"}).
+			AddRow(recID, true, "valid-share-token"))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "recording_id", "timestamp_seconds", "s3_image_url", "cue_type", "title", "sequence_order", "created_at",
+		}).AddRow(kfID, recID, 30.0, "recordings/kf.webp", "SLIDE", "Shared Slide", 0, now))
+
+	ctrls.GetSharedRecordingKeyframes(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d, body: %s", w.Code, w.Body.String())
+	}
+
+	var resp dtos.APIResponse[[]dtos.VideoKeyframeResponse]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal JSON: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].ID != kfID {
+		t.Errorf("unexpected keyframes response: %+v", resp.Data)
 	}
 }

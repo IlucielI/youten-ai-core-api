@@ -27,6 +27,11 @@ var (
 	ErrNoVideoFrames = errors.New("no candidate keyframes extracted from video")
 )
 
+const (
+	// defaultDHashWindowSize is the number of recent accepted keyframes checked for oscillating duplicates (A -> B -> A).
+	defaultDHashWindowSize = 20
+)
+
 var (
 	ptsTimeRegex = regexp.MustCompile(`pts_time:\s*(-?[0-9]+(?:\.[0-9]+)?)`)
 )
@@ -195,28 +200,8 @@ func (f *FFmpegVisualExtractor) ExtractKeyframes(ctx context.Context, input io.R
 		return candidates[i].TimestampSeconds < candidates[j].TimestampSeconds
 	})
 
-	// Step 4: Apply perceptual hash deduplication and min-interval filtering
-	var filtered []dtos.ExtractedKeyframe
-	var prevKeyframe *dtos.ExtractedKeyframe
-
-	for _, cand := range candidates {
-		if prevKeyframe != nil {
-			// Enforce minimum time interval between frames
-			if (cand.TimestampSeconds - prevKeyframe.TimestampSeconds) < minInterval {
-				continue
-			}
-			// Enforce perceptual deduplication
-			if phash.IsDuplicate(prevKeyframe.DHash, cand.DHash) {
-				continue
-			}
-		}
-
-		current := cand
-		current.SequenceOrder = len(filtered) + 1
-		filtered = append(filtered, current)
-		prevCopy := current
-		prevKeyframe = &prevCopy
-	}
+	// Step 4: Apply sliding-window perceptual hash deduplication and min-interval filtering
+	filtered := deduplicateKeyframes(candidates, minInterval, defaultDHashWindowSize)
 
 	// Step 5: Enforce MaxFramesPerHour cap if configured
 	if opts.MaxFramesPerHour > 0 && len(filtered) > 0 {
@@ -266,7 +251,58 @@ func isTimestampCovered(keyframes []dtos.ExtractedKeyframe, targetTs float64, wi
 	return false
 }
 
-// downsampleKeyframes uniformly samples targetCount frames when total exceeds limit.
+// deduplicateKeyframes filters candidates by minimum time interval and sliding-window DHash similarity
+// so oscillating frames (e.g., A -> B -> A) are deduplicated.
+func deduplicateKeyframes(candidates []dtos.ExtractedKeyframe, minInterval float64, windowSize int) []dtos.ExtractedKeyframe {
+	if windowSize <= 0 {
+		windowSize = defaultDHashWindowSize
+	}
+
+	var filtered []dtos.ExtractedKeyframe
+	var recentHashes []uint64
+	var prevKeyframe *dtos.ExtractedKeyframe
+
+	for _, cand := range candidates {
+		if prevKeyframe != nil && (cand.TimestampSeconds-prevKeyframe.TimestampSeconds) < minInterval {
+			continue
+		}
+		if isDuplicateInWindow(cand.DHash, recentHashes) {
+			continue
+		}
+
+		current := cand
+		current.SequenceOrder = len(filtered) + 1
+		filtered = append(filtered, current)
+
+		recentHashes = append(recentHashes, current.DHash)
+		if len(recentHashes) > windowSize {
+			recentHashes = recentHashes[1:]
+		}
+
+		prevCopy := current
+		prevKeyframe = &prevCopy
+	}
+
+	return filtered
+}
+
+// isDuplicateInWindow checks whether targetHash matches any hash in the sliding window.
+func isDuplicateInWindow(targetHash uint64, window []uint64) bool {
+	for _, seenHash := range window {
+		if phash.IsDuplicate(seenHash, targetHash) {
+			return true
+		}
+	}
+	return false
+}
+
+type scoredFrameIndex struct {
+	index int
+	score int
+}
+
+// downsampleKeyframes selects targetCount frames prioritizing highest visual change (Hamming distance
+// from neighboring frames) while always preserving the first and last frames in chronological order.
 func downsampleKeyframes(frames []dtos.ExtractedKeyframe, targetCount int) []dtos.ExtractedKeyframe {
 	if len(frames) <= targetCount || targetCount <= 0 {
 		return frames
@@ -274,13 +310,45 @@ func downsampleKeyframes(frames []dtos.ExtractedKeyframe, targetCount int) []dto
 	if targetCount == 1 {
 		return []dtos.ExtractedKeyframe{frames[0]}
 	}
-	step := float64(len(frames)-1) / float64(targetCount-1)
-	result := make([]dtos.ExtractedKeyframe, 0, targetCount)
-	for i := 0; i < targetCount; i++ {
-		idx := int(float64(i)*step + 0.5)
-		if idx >= len(frames) {
-			idx = len(frames) - 1
+	if targetCount == 2 {
+		return []dtos.ExtractedKeyframe{frames[0], frames[len(frames)-1]}
+	}
+
+	interior := make([]scoredFrameIndex, 0, len(frames)-2)
+	for i := 1; i < len(frames)-1; i++ {
+		prevDist := phash.HammingDistance(frames[i].DHash, frames[i-1].DHash)
+		nextDist := phash.HammingDistance(frames[i].DHash, frames[i+1].DHash)
+		minDist := prevDist
+		if nextDist < minDist {
+			minDist = nextDist
 		}
+		// Weight sustained novelty (prevDist) and two-sided distinctness (2*minDist)
+		// so entry frames and isolated critical slides outrank return-to-background frames.
+		interior = append(interior, scoredFrameIndex{
+			index: i,
+			score: 2*minDist + prevDist,
+		})
+	}
+
+	sort.Slice(interior, func(i, j int) bool {
+		if interior[i].score != interior[j].score {
+			return interior[i].score > interior[j].score
+		}
+		return interior[i].index < interior[j].index
+	})
+
+	selectedIndices := make([]int, 0, targetCount)
+	selectedIndices = append(selectedIndices, 0)
+	needed := targetCount - 2
+	for i := 0; i < needed && i < len(interior); i++ {
+		selectedIndices = append(selectedIndices, interior[i].index)
+	}
+	selectedIndices = append(selectedIndices, len(frames)-1)
+
+	sort.Ints(selectedIndices)
+
+	result := make([]dtos.ExtractedKeyframe, 0, len(selectedIndices))
+	for _, idx := range selectedIndices {
 		result = append(result, frames[idx])
 	}
 	return result

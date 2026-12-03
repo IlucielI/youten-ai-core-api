@@ -13,6 +13,7 @@ import (
 
 	"code-base-golang/internal/adapters/llm"
 	"code-base-golang/internal/config"
+	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 )
 
@@ -511,6 +512,84 @@ func TestOmniRouteLLM_NoRetryOnMessageTooLong502(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Errorf("expected exactly 1 attempt without futile retry on oversized 502 error, got %d", attempts)
+	}
+}
+
+func TestOmniRouteLLM_VisionModelAndAdaptivePrompts(t *testing.T) {
+	type capturedRequest struct {
+		Model    string `json:"model"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+
+	var lastReq capturedRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&lastReq); err != nil {
+			t.Fatalf("failed to decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{
+			"id": "chatcmpl-vision-adaptive",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "{\"cue_type\": \"SCREEN_SHARE\", \"title\": \"Architecture\", \"extracted_text\": \"API\", \"visual_summary\": \"Diagram\", \"meeting_platform\": \"none\", \"visible_speakers\": [], \"active_speaker\": \"\", \"confidence\": 0.92}"
+				},
+				"finish_reason": "stop"
+			}]
+		}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Config{
+		LLMBaseURL: server.URL,
+		LLMModel:   "text-model-default",
+	}
+
+	// 1. Verify dedicated vision model override via WithVisionModel
+	adapter := llm.NewOmniRoute(cfg).WithVisionModel("vision-pro-model")
+	_, err := adapter.AnalyzeKeyframe(context.Background(), []byte("img"), "image/jpeg", constants.TemplateKeyTechReview)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if lastReq.Model != "vision-pro-model" {
+		t.Errorf("expected dedicated vision model 'vision-pro-model', got %q", lastReq.Model)
+	}
+	if len(lastReq.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(lastReq.Messages))
+	}
+	sysPrompt := string(lastReq.Messages[0].Content)
+	if !strings.Contains(sysPrompt, "Tech Review") || !strings.Contains(sysPrompt, "active_speaker") {
+		t.Errorf("expected Tech Review focus and active_speaker schema in system prompt, got: %s", sysPrompt)
+	}
+
+	// 2. Verify fallback to default LLMModel when WithVisionModel is cleared
+	adapter.WithVisionModel("")
+	_, err = adapter.AnalyzeKeyframe(context.Background(), []byte("img"), "image/jpeg", constants.VisionContextMeetingUI)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if lastReq.Model != "text-model-default" {
+		t.Errorf("expected fallback to 'text-model-default', got %q", lastReq.Model)
+	}
+	sysPrompt = string(lastReq.Messages[0].Content)
+	if !strings.Contains(sysPrompt, "Meeting UI") {
+		t.Errorf("expected Meeting UI focus in system prompt, got: %s", sysPrompt)
+	}
+
+	// 3. Verify custom prompt is preserved in user message while keeping adaptive schema
+	customPrompt := "Inspect the pricing chart and product dashboard"
+	_, err = adapter.AnalyzeKeyframe(context.Background(), []byte("img"), "image/jpeg", customPrompt)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	userContent := string(lastReq.Messages[1].Content)
+	if !strings.Contains(userContent, customPrompt) {
+		t.Errorf("expected custom prompt %q in user content, got: %s", customPrompt, userContent)
 	}
 }
 

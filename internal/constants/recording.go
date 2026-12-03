@@ -54,6 +54,15 @@ const (
 	VisualCueTypeDemoAction    = "DEMO_ACTION"
 )
 
+// Vision analysis content context hints for adaptive keyframe prompting.
+const (
+	VisionContextMeetingUI  = "MEETING_UI"
+	VisionContextTechReview = TemplateKeyTechReview
+	VisionContextLecture    = TemplateKeyLecture
+	VisionContextTutorial   = "TUTORIAL"
+	VisionContextGeneral    = TemplateKeyGeneral
+)
+
 // Meeting platform layout detection constants.
 const (
 	MeetingPlatformNone       = "none"

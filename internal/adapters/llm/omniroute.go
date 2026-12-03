@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"code-base-golang/internal/config"
+	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/pkg/ctxmeta"
 	"code-base-golang/internal/pkg/jsonutil"
@@ -23,10 +24,11 @@ import (
 
 // OmniRouteLLM implements services.LLMProvider using an OpenAI-compatible /chat/completions endpoint.
 type OmniRouteLLM struct {
-	baseURL    string
-	apiKey     string
-	model      string
-	httpClient *http.Client
+	baseURL     string
+	apiKey      string
+	model       string
+	visionModel string
+	httpClient  *http.Client
 }
 
 // NewOmniRoute creates a new OmniRoute OpenAI-compatible LLM adapter.
@@ -57,6 +59,21 @@ func NewOmniRoute(cfg config.Config, customClient ...*http.Client) *OmniRouteLLM
 		model:      model,
 		httpClient: client,
 	}
+}
+
+// WithVisionModel configures a dedicated model for multimodal vision analysis,
+// falling back to the default text model when empty.
+func (o *OmniRouteLLM) WithVisionModel(model string) *OmniRouteLLM {
+	o.visionModel = strings.TrimSpace(model)
+	return o
+}
+
+// resolveVisionModel returns the dedicated vision model if configured, otherwise the default model.
+func (o *OmniRouteLLM) resolveVisionModel() string {
+	if o.visionModel != "" {
+		return o.visionModel
+	}
+	return o.model
 }
 
 type openAIChatMessage struct {
@@ -684,36 +701,10 @@ func (o *OmniRouteLLM) AnalyzeKeyframe(ctx context.Context, imgBytes []byte, mim
 	}
 	dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(imgBytes))
 
-	if strings.TrimSpace(prompt) == "" {
-		prompt = "Analyze this keyframe image extracted from a meeting or presentation video. Identify if it is a presentation slide, screen sharing demo, or camera shot. Extract all visible text, slide title/header, topic, bullet points, and speaker names if visible in video tiles."
-	}
-
-	systemPrompt := `You are an expert multimodal visual intelligence assistant.
-Analyze the provided video keyframe image carefully.
-Extract:
-1. cue_type: Exactly one of "SLIDE", "SCREEN_SHARE", "ACTIVE_SPEAKER", "DEMO_ACTION".
-2. title: The title, heading, or topic shown on the screen (or empty string if none).
-3. extracted_text: Full text, bullet points, code, or metrics legible on the slide/screen.
-4. visual_summary: A concise 1-2 sentence description of diagrams, charts, UI actions, or layout.
-5. meeting_platform: Exactly one of "google_meet", "zoom", "ms_teams", "other_meeting", or "none". Identify whether this image displays a video conferencing UI.
-6. visible_speakers: Any person/speaker names visible on screen (e.g. from Zoom/Teams/Meet video tiles).
-7. active_speaker: The exact display name of the participant who currently has an active speaker indicator (e.g. green border in Zoom, blue ring/dots waveform in Google Meet, purple outline in MS Teams). If screen sharing dominates and participant tiles are too small, blurry, or lack a clear active indicator, leave as empty string "" (strict visual confirmation only).
-8. confidence: A float between 0.0 and 1.0 indicating clarity and confidence.
-
-Respond ONLY with valid JSON strictly conforming to this schema:
-{
-  "cue_type": "SLIDE",
-  "title": "Title here",
-  "extracted_text": "Text here",
-  "visual_summary": "Summary here",
-  "meeting_platform": "none",
-  "visible_speakers": [],
-  "active_speaker": "",
-  "confidence": 0.95
-}`
+	systemPrompt, userPrompt := buildVisionPrompts(prompt)
 
 	parts := []openAIMessageContentPart{
-		{Type: "text", Text: prompt},
+		{Type: "text", Text: userPrompt},
 		{Type: "image_url", ImageURL: &openAIImageURL{URL: dataURI}},
 	}
 
@@ -724,7 +715,7 @@ Respond ONLY with valid JSON strictly conforming to this schema:
 
 	temp := 0.1
 	reqPayload := openAIChatRequest{
-		Model:          o.model,
+		Model:          o.resolveVisionModel(),
 		Messages:       messages,
 		Temperature:    &temp,
 		ResponseFormat: &openAIResponseFormat{Type: "json_object"},
@@ -746,13 +737,96 @@ Respond ONLY with valid JSON strictly conforming to this schema:
 	}
 
 	if result.CueType == "" {
-		result.CueType = "SLIDE"
+		result.CueType = constants.VisualCueTypeSlide
 	}
 	if result.Confidence <= 0 {
 		result.Confidence = 0.85
 	}
 
 	return &result, nil
+}
+
+// buildVisionPrompts constructs an adaptive system prompt and user prompt from a caller prompt or context hint.
+func buildVisionPrompts(prompt string) (string, string) {
+	focusInstruction, userPrompt := resolveVisionContextHint(prompt)
+
+	systemPrompt := fmt.Sprintf(`You are an expert multimodal visual intelligence assistant.
+Analyze the provided video keyframe image carefully.
+%s
+
+Extract:
+1. cue_type: Exactly one of %q, %q, %q, %q.
+2. title: The title, heading, or topic shown on the screen (or empty string if none).
+3. extracted_text: Full text, bullet points, code, formulas, or metrics legible on the slide/screen.
+4. visual_summary: A concise 1-2 sentence description of diagrams, charts, app UI actions, products, or layout.
+5. meeting_platform: Exactly one of %q, %q, %q, %q, or %q. Identify whether this image displays a video conferencing UI.
+6. visible_speakers: Any person/speaker names visible on screen (e.g. from Zoom/Teams/Meet video tiles).
+7. active_speaker: The exact display name of the participant who currently has an active speaker indicator (e.g. green border in Zoom, blue ring/dots waveform in Google Meet, purple outline in MS Teams). If screen sharing dominates and participant tiles are too small, blurry, or lack a clear active indicator, leave as empty string "" (strict visual confirmation only).
+8. confidence: A float between 0.0 and 1.0 indicating clarity and confidence.
+
+Respond ONLY with valid JSON strictly conforming to this schema:
+{
+  "cue_type": %q,
+  "title": "Title here",
+  "extracted_text": "Text here",
+  "visual_summary": "Summary here",
+  "meeting_platform": %q,
+  "visible_speakers": [],
+  "active_speaker": "",
+  "confidence": 0.95
+}`,
+		focusInstruction,
+		constants.VisualCueTypeSlide,
+		constants.VisualCueTypeScreenShare,
+		constants.VisualCueTypeActiveSpeaker,
+		constants.VisualCueTypeDemoAction,
+		constants.MeetingPlatformGoogleMeet,
+		constants.MeetingPlatformZoom,
+		constants.MeetingPlatformMSTeams,
+		constants.MeetingPlatformOther,
+		constants.MeetingPlatformNone,
+		constants.VisualCueTypeSlide,
+		constants.MeetingPlatformNone,
+	)
+
+	return systemPrompt, userPrompt
+}
+
+// resolveVisionContextHint maps template/content hints or custom prompts to tailored analysis focus instructions.
+func resolveVisionContextHint(prompt string) (string, string) {
+	trimmed := strings.TrimSpace(prompt)
+	upper := strings.ToUpper(trimmed)
+
+	switch upper {
+	case constants.VisionContextMeetingUI,
+		constants.TemplateKeyMOM,
+		constants.TemplateKeyOneOnOne,
+		constants.TemplateKeyInterview,
+		constants.TemplateKeyDailyStandup,
+		constants.TemplateKeySalesDiscovery:
+		return "Focus Hint (Meeting UI): Prioritize detecting video conferencing layouts, participant tile names, active speaker visual indicators, and any shared presentation or document content.",
+			"Analyze this meeting video keyframe. Identify the conferencing platform, active speaker indicator, visible participant names, and any shared slide or screen text."
+
+	case constants.VisionContextTechReview, constants.TemplateKeyResearchDeepdive:
+		return "Focus Hint (Tech Review): Prioritize extracting system architecture diagrams, data flows, code snippets, terminal/IDE output, API schemas, benchmarks, and technical charts while preserving meeting UI speaker detection if present.",
+			"Analyze this technical review keyframe. Extract legible code, architecture diagrams, terminal output, charts, and technical UI details, plus any meeting speaker indicators if visible."
+
+	case constants.VisionContextLecture:
+		return "Focus Hint (Lecture): Prioritize extracting slide headings, definitions, mathematical formulas, bullet points, charts/graphs, and whiteboard annotations while preserving speaker detection if present.",
+			"Analyze this lecture or presentation keyframe. Extract slide titles, key definitions, formulas, bullet points, and chart/diagram insights."
+
+	case constants.VisionContextTutorial:
+		return "Focus Hint (Tutorial / Demo): Prioritize identifying step-by-step application UI actions, clicked menus/buttons, CLI commands, configuration fields, and product walkthrough elements.",
+			"Analyze this tutorial or product demo keyframe. Describe the application UI state, highlighted controls/actions, commands, and visible product features."
+
+	case "", constants.VisionContextGeneral:
+		return "Focus Hint (General Adaptive): Inspect for presentation slides, diagrams, code, app UI, charts, or products, as well as video conferencing UI and active speaker indicators.",
+			"Analyze this keyframe image extracted from a video. Identify if it is a presentation slide, screen sharing demo, app/product view, or camera shot. Extract all visible text, titles, diagrams, and speaker names if visible."
+
+	default:
+		return "Focus Hint (Custom): Follow the user's specific analysis instructions while accurately capturing diagrams, code, app UI, charts, products, and any meeting UI active-speaker indicators.",
+			trimmed
+	}
 }
 
 // AnalyzeKeyframesBatch processes multiple keyframes sequentially or concurrently.
@@ -775,7 +849,7 @@ func (o *OmniRouteLLM) AnalyzeKeyframesBatch(ctx context.Context, frames []dtos.
 			results = append(results, dtos.KeyframeAnalysisResult{
 				SequenceOrder:    f.SequenceOrder,
 				TimestampSeconds: f.TimestampSeconds,
-				CueType:          "SLIDE",
+				CueType:          constants.VisualCueTypeSlide,
 				Title:            "",
 				ExtractedText:    "",
 				VisualSummary:    "Visual frame analysis unavailable",

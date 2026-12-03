@@ -113,7 +113,30 @@ func (s *Service) ProcessImport(ctx context.Context, p queue.RecordingPipelinePa
 	defer cancel()
 	importCtx = WithMaxAudioSizeBytes(importCtx, effectiveMaxBytes)
 
-	extracted, err := s.mediaLinkExtractor.ExtractAudio(importCtx, targetURL)
+	var (
+		extracted      *dtos.ExtractedAudio
+		localKeyframes []dtos.ExtractedKeyframe
+	)
+	if videoExt, ok := s.mediaLinkExtractor.(VideoMediaLinkExtractor); ok {
+		extractOpts := dtos.KeyframeExtractionOptions{
+			SceneThreshold:     0.25,
+			MinIntervalSeconds: 5.0,
+			MaxFramesPerHour:   60,
+			TargetWidth:        1280,
+		}
+		media, mErr := videoExt.ExtractMedia(importCtx, targetURL, extractOpts)
+		if mErr != nil {
+			err = mErr
+		} else if media != nil {
+			extracted = media.Audio
+			localKeyframes = media.Keyframes
+		}
+	} else {
+		extracted, err = s.mediaLinkExtractor.ExtractAudio(importCtx, targetURL)
+	}
+	if err == nil && extracted == nil {
+		err = ErrExtractionFailed
+	}
 	if err != nil {
 		errCode := models.ErrCodeImportFetchFailed
 		var errMsg string
@@ -156,9 +179,32 @@ func (s *Service) ProcessImport(ctx context.Context, p queue.RecordingPipelinePa
 		_ = s.repo.UpdateRecording(ctx, recording)
 	}
 
+	// Upload any pre-extracted local keyframes (e.g. from temporary 720p YouTube/GDrive video)
+	var keyframePaths []string
+	for idx, kf := range localKeyframes {
+		if len(kf.ImageBytes) == 0 {
+			continue
+		}
+		seqOrder := kf.SequenceOrder
+		if seqOrder <= 0 {
+			seqOrder = idx + 1
+		}
+		mimeType := kf.MimeType
+		if mimeType == "" {
+			mimeType = "image/jpeg"
+		}
+		destKey := fmt.Sprintf("%s/%s/keyframes/%04d_%.2f.jpg", constants.StoragePrefixRecordings, recording.ID.String(), seqOrder, kf.TimestampSeconds)
+		if upErr := s.storage.Upload(importCtx, bucket, destKey, bytes.NewReader(kf.ImageBytes), int64(len(kf.ImageBytes)), mimeType); upErr != nil {
+			log.Printf("[PIPELINE WARN] recording %s: failed to upload pre-extracted keyframe %d: %v", recording.ID.String(), seqOrder, upErr)
+			continue
+		}
+		keyframePaths = append(keyframePaths, destKey)
+	}
+
 	// Dispatch next stage: TRANSCRIBE
 	nextPayload := p
 	nextPayload.AudioPath = destAudioKey
+	nextPayload.KeyframePaths = keyframePaths
 	nextPayload.Stage = models.RecordingStatusTranscribing
 	return s.publishEvent(ctx, constants.TopicRecordingTranscribe, nextPayload)
 }
@@ -353,9 +399,7 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 	}
 
 	if sttResult == nil || (len(sttResult.Segments) == 0 && strings.TrimSpace(sttResult.Text) == "") {
-		errMsg := "No speech detected in audio recording"
-		s.failAndLog(ctx, recording.ID, models.ErrCodeNoSpeechDetected, errMsg)
-		return errors.New(errMsg)
+		return s.handleNoSpeechTranscription(ctx, recording, p, audioKey)
 	}
 
 	// Record AI execution usage for STT transcription
@@ -461,26 +505,54 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 		log.Printf("[PIPELINE WARN] recording %s: failed to update duration and language: %v", recording.ID.String(), err)
 	}
 
-	// Post-transcription visual context extraction for video recordings (non-blocking graceful degradation)
-	if err := s.ProcessVisualExtraction(ctx, recording, p, modelSegments); err != nil {
-		log.Printf("[PIPELINE WARN] recording %s: visual extraction error: %v", recording.ID.String(), err)
-	}
-
-	// Analysis fan-out: dispatch independent downstream stages. These are best-effort
-	// because transcription (paid STT) has already succeeded here; a failed dispatch is
-	// logged rather than returned so the worker does not re-run STT on retry.
-	for _, topic := range []string{
-		constants.TopicRecordingSummarize,
-		constants.TopicRecordingIndex,
-		constants.TopicRecordingAnalytics,
-		constants.TopicRecordingChapterize,
-	} {
-		if err := s.publishEvent(ctx, topic, p); err != nil {
-			log.Printf("[PIPELINE ERROR] recording %s: %v", p.RecordingID.String(), err)
-		}
+	// Dispatch dedicated visual intelligence stage (which handles visual extraction + downstream fan-out)
+	nextPayload := buildVisualStagePayload(recording, p, audioKey)
+	if err := s.publishEvent(ctx, constants.TopicRecordingVisual, nextPayload); err != nil {
+		log.Printf("[PIPELINE ERROR] recording %s: %v", p.RecordingID.String(), err)
 	}
 
 	return nil
+}
+
+func (s *Service) handleNoSpeechTranscription(ctx context.Context, recording *models.Recording, p queue.RecordingPipelinePayload, audioKey string) error {
+	if !isVideoRecordingForFallback(recording, p) {
+		errMsg := "No speech detected in audio recording"
+		s.failAndLog(ctx, recording.ID, models.ErrCodeNoSpeechDetected, errMsg)
+		return errors.New(errMsg)
+	}
+	log.Printf("[PIPELINE INFO] recording %s: silent video detected (0 speech); dispatching %s for visual fallback", recording.ID.String(), constants.TopicRecordingVisual)
+	nextPayload := buildVisualStagePayload(recording, p, audioKey)
+	if pubErr := s.publishEvent(ctx, constants.TopicRecordingVisual, nextPayload); pubErr != nil {
+		log.Printf("[PIPELINE ERROR] recording %s: %v", p.RecordingID.String(), pubErr)
+		return pubErr
+	}
+	return nil
+}
+
+func isVideoRecordingForFallback(recording *models.Recording, p queue.RecordingPipelinePayload) bool {
+	if len(p.KeyframePaths) > 0 {
+		return true
+	}
+	sourcePath := p.SourcePath
+	if sourcePath == "" && recording != nil && recording.SourceMediaURL != nil {
+		sourcePath = *recording.SourceMediaURL
+	}
+	filename := ""
+	if recording != nil {
+		filename = recording.OriginalFilename
+	}
+	return isVideoMedia(sourcePath, filename)
+}
+
+func buildVisualStagePayload(recording *models.Recording, p queue.RecordingPipelinePayload, audioKey string) queue.RecordingPipelinePayload {
+	nextPayload := p
+	if nextPayload.AudioPath == "" {
+		nextPayload.AudioPath = audioKey
+	}
+	if nextPayload.SourcePath == "" && recording != nil && recording.SourceMediaURL != nil {
+		nextPayload.SourcePath = *recording.SourceMediaURL
+	}
+	return nextPayload
 }
 
 // ProcessSummarization executes the active template prompt against transcript segments to generate structured notes.
@@ -513,20 +585,29 @@ func (s *Service) ProcessSummarization(ctx context.Context, p queue.RecordingPip
 	if err != nil {
 		return fmt.Errorf("failed to list transcript segments: %w", err)
 	}
-	if len(segments) == 0 {
+	keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
+	if kfErr != nil && !errors.Is(kfErr, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("failed to list video keyframes: %w", kfErr)
+	}
+	if len(segments) == 0 && len(keyframes) == 0 {
 		errMsg := "cannot summarize recording with empty transcript"
 		s.failAndLog(ctx, recording.ID, models.ErrCodeSummarizationFail, errMsg)
 		return errors.New(errMsg)
 	}
 
-	// Build prompt from segments
-	var sb strings.Builder
-	for _, seg := range segments {
-		startStr := FormatTimestamp(seg.StartTime)
-		endStr := FormatTimestamp(seg.EndTime)
-		sb.WriteString(fmt.Sprintf("[%s - %s] %s: %s\n", startStr, endStr, seg.SpeakerName, seg.Text))
+	// Build prompt from transcript segments or visual keyframes fallback for silent videos
+	var transcriptBody string
+	if len(segments) > 0 {
+		var sb strings.Builder
+		for _, seg := range segments {
+			startStr := FormatTimestamp(seg.StartTime)
+			endStr := FormatTimestamp(seg.EndTime)
+			sb.WriteString(fmt.Sprintf("[%s - %s] %s: %s\n", startStr, endStr, seg.SpeakerName, seg.Text))
+		}
+		transcriptBody = sb.String()
+	} else {
+		transcriptBody = buildVisualTranscriptFallback(keyframes)
 	}
-	transcriptBody := sb.String()
 
 	systemPrompt, err := templates.DefaultSummarySystemPrompt()
 	if err != nil {
@@ -550,16 +631,14 @@ func (s *Service) ProcessSummarization(ctx context.Context, p queue.RecordingPip
 	}
 
 	var visualCueViews []templates.VisualCueView
-	if keyframes, err := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID); err == nil && len(keyframes) > 0 {
-		for _, kf := range keyframes {
-			visualCueViews = append(visualCueViews, templates.VisualCueView{
-				TimestampFormatted: FormatTimestamp(kf.TimestampSeconds),
-				CueType:            kf.CueType,
-				Title:              kf.Title,
-				ExtractedText:      kf.ExtractedText,
-				VisualSummary:      kf.VisualSummary,
-			})
-		}
+	for _, kf := range keyframes {
+		visualCueViews = append(visualCueViews, templates.VisualCueView{
+			TimestampFormatted: FormatTimestamp(kf.TimestampSeconds),
+			CueType:            kf.CueType,
+			Title:              kf.Title,
+			ExtractedText:      kf.ExtractedText,
+			VisualSummary:      kf.VisualSummary,
+		})
 	}
 
 	var schema map[string]interface{}
@@ -649,7 +728,11 @@ func (s *Service) ProcessIndexing(ctx context.Context, p queue.RecordingPipeline
 	if err != nil {
 		return fmt.Errorf("failed to list transcript segments: %w", err)
 	}
-	if len(segments) == 0 {
+	keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
+	if kfErr != nil && !errors.Is(kfErr, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("failed to list video keyframes for indexing: %w", kfErr)
+	}
+	if len(segments) == 0 && len(keyframes) == 0 {
 		errMsg := "cannot index recording with empty transcript"
 		s.failAndLog(ctx, recording.ID, models.ErrCodeIndexingFail, errMsg)
 		return errors.New(errMsg)
@@ -663,38 +746,19 @@ func (s *Service) ProcessIndexing(ctx context.Context, p queue.RecordingPipeline
 		chunkCfg.OverlapTokens = s.cfg.RAGChunkOverlapTokens
 	}
 
-	chunks := ChunkModelSegments(segments, chunkCfg)
+	var chunks []dtos.TranscriptChunkData
+	if len(segments) > 0 {
+		chunks = ChunkModelSegments(segments, chunkCfg)
+	}
+
+	// Index visual keyframe contexts into vector store for multimodal RAG retrieval (and silent video fallback)
+	if len(keyframes) > 0 {
+		chunks = append(chunks, buildVisualKeyframeChunks(keyframes, len(chunks))...)
+	}
 	if len(chunks) == 0 {
 		errMsg := "chunking produced 0 chunks"
 		s.failAndLog(ctx, recording.ID, models.ErrCodeIndexingFail, errMsg)
 		return errors.New(errMsg)
-	}
-
-	// Index visual keyframe contexts into vector store for multimodal RAG retrieval
-	if keyframes, err := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID); err == nil && len(keyframes) > 0 {
-		for _, kf := range keyframes {
-			var sb strings.Builder
-			sb.WriteString(fmt.Sprintf("[Visual %s @ %s]", kf.CueType, FormatTimestamp(kf.TimestampSeconds)))
-			if kf.Title != "" {
-				sb.WriteString(" " + kf.Title + ":")
-			}
-			if kf.ExtractedText != "" {
-				sb.WriteString("\n" + kf.ExtractedText)
-			}
-			if kf.VisualSummary != "" {
-				sb.WriteString("\n(" + kf.VisualSummary + ")")
-			}
-			content := strings.TrimSpace(sb.String())
-			if content == "" {
-				continue
-			}
-			chunks = append(chunks, dtos.TranscriptChunkData{
-				ChunkIndex: len(chunks) + 1,
-				Content:    content,
-				StartTime:  kf.TimestampSeconds,
-				EndTime:    kf.TimestampSeconds + 5.0,
-			})
-		}
 	}
 
 	chunkTexts := make([]string, len(chunks))
@@ -832,7 +896,20 @@ func (s *Service) ProcessChapterization(ctx context.Context, p queue.RecordingPi
 	}
 
 	segments, err := s.repo.ListTranscriptSegmentsByRecordingID(ctx, recording.ID)
-	if err != nil || len(segments) == 0 {
+	if err != nil {
+		return nil
+	}
+	if len(segments) == 0 {
+		keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
+		if kfErr != nil || len(keyframes) == 0 {
+			return nil
+		}
+		if err := s.chapterizeFromKeyframes(ctx, recording.ID, keyframes); err != nil {
+			return err
+		}
+		if _, err := s.CheckAndCompleteRecording(ctx, recording.ID); err != nil {
+			log.Printf("[PIPELINE WARN] recording %s: failed to complete recording after visual chapterization: %v", recording.ID.String(), err)
+		}
 		return nil
 	}
 
@@ -1013,6 +1090,9 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 		Template:    recording.SelectedTemplate,
 		Language:    recording.OutputLanguage,
 	}
+	if recording.SourceMediaURL != nil && *recording.SourceMediaURL != "" {
+		p.SourcePath = *recording.SourceMediaURL
+	}
 
 	// 1. If audio not yet extracted
 	if recording.AudioURL == nil || *recording.AudioURL == "" {
@@ -1050,18 +1130,25 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 
 	p.AudioPath = *recording.AudioURL
 
-	// 2. If audio exists but no transcripts
+	// 2. If audio exists but no transcripts: only skip transcription when visual stage already completed (silent video).
 	if len(segments) == 0 {
-		p.Stage = models.RecordingStatusTranscribing
-		p.Status = models.RecordingStatusQueued
-		if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusQueued, nil, nil); err != nil {
-			return nil, fmt.Errorf("failed to update recording status to queued: %w", err)
+		keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
+		if kfErr != nil && !errors.Is(kfErr, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("failed to check existing video keyframes: %w", kfErr)
 		}
-		s.publishProgress(recording.ID, models.RecordingStatusQueued, nil, nil)
-		if err := s.publishEvent(ctx, constants.TopicRecordingTranscribe, p); err != nil {
-			log.Printf("[PIPELINE ERROR] recording %s: %v", recording.ID.String(), err)
+		visualCompleted := isVisualStatusCompleted(recording.AnalyticsData)
+		if len(keyframes) == 0 || !visualCompleted {
+			p.Stage = models.RecordingStatusTranscribing
+			p.Status = models.RecordingStatusQueued
+			if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusQueued, nil, nil); err != nil {
+				return nil, fmt.Errorf("failed to update recording status to queued: %w", err)
+			}
+			s.publishProgress(recording.ID, models.RecordingStatusQueued, nil, nil)
+			if err := s.publishEvent(ctx, constants.TopicRecordingTranscribe, p); err != nil {
+				log.Printf("[PIPELINE ERROR] recording %s: %v", recording.ID.String(), err)
+			}
+			return &p, nil
 		}
-		return &p, nil
 	}
 
 	// 3. If transcripts exist, run fan-out for missing summary or indexing
@@ -1090,6 +1177,15 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 	}
 
 	return &p, nil
+}
+
+// isVisualStatusCompleted reports whether visual extraction has already completed on this recording.
+func isVisualStatusCompleted(analytics models.JSONMap) bool {
+	if analytics == nil {
+		return false
+	}
+	status, _ := analytics["visual_status"].(string)
+	return status == models.RecordingStatusCompleted
 }
 
 // FailRecording marks recording state as FAILED with error code and description.

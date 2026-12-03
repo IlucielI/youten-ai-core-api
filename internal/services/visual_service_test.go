@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,10 +25,12 @@ import (
 
 // mockStorage implements services.FileStorage for visual tests.
 type mockVisualStorage struct {
+	mu           sync.Mutex
 	downloadData []byte
 	downloadErr  error
 	uploadCalls  int
 	uploadErr    error
+	deletedKeys  []string
 }
 
 func (m *mockVisualStorage) Ping(ctx context.Context) error {
@@ -47,6 +50,9 @@ func (m *mockVisualStorage) Upload(ctx context.Context, bucket, objectKey string
 }
 
 func (m *mockVisualStorage) Delete(ctx context.Context, bucket, objectKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletedKeys = append(m.deletedKeys, objectKey)
 	return nil
 }
 
@@ -799,6 +805,256 @@ func TestProcessVisualExtraction_GoogleMeet_FirstFrameNil_TriageSucceedsOnSecond
 	visualSpeakers, ok := rec.AnalyticsData["visual_speakers"].(map[string]string)
 	if !ok || visualSpeakers["Speaker 1"] != "Bayu Anugerah" {
 		t.Errorf("expected Speaker 1 to be bound to Bayu Anugerah, got %v", rec.AnalyticsData["visual_speakers"])
+	}
+}
+
+func TestProcessVisualStage_DirectUpload_CleansUpRawSourceAndFansOut(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	dialector := postgres.New(postgres.Config{Conn: db, DriverName: "postgres"})
+	gormDB, err := gorm.Open(dialector, &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to open gorm db: %v", err)
+	}
+
+	repo := repositories.New(gormDB, nil)
+	storage := &mockVisualStorage{downloadData: []byte("fake-video-content")}
+	pub := &mockPublisher{}
+	cfg := config.Config{S3BucketName: "test-bucket", LLMVisionModel: "gpt-4o-vision"}
+	svc := services.New(cfg, repo, storage)
+	svc.SetPublisher(pub)
+
+	svc.SetVisualExtractor(&mockVisualExtractor{
+		extractFn: func(ctx context.Context, input io.Reader, filename string, opts dtos.KeyframeExtractionOptions) ([]dtos.ExtractedKeyframe, error) {
+			return []dtos.ExtractedKeyframe{
+				{TimestampSeconds: 2.0, ImageBytes: []byte("frame-1"), MimeType: "image/jpeg", SequenceOrder: 1},
+			}, nil
+		},
+	})
+	svc.SetVisionAnalyzer(&mockVisionAnalyzer{})
+
+	recID := uuid.New()
+	rawVideo := "recordings/" + recID.String() + "/source.mp4"
+	audioKey := "recordings/" + recID.String() + "/audio.mp3"
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "original_filename", "source_media_url", "audio_url", "selected_template"}).
+			AddRow(recID, "demo.mp4", &rawVideo, &audioKey, constants.TemplateKeyTechReview))
+
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "video_keyframes" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "video_keyframes"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "metadata", "created_at", "updated_at"}).
+			AddRow(uuid.New(), []byte("{}"), time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings"`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	p := queue.RecordingPipelinePayload{
+		RecordingID: recID,
+		SourcePath:  rawVideo,
+		AudioPath:   audioKey,
+	}
+	if err := svc.ProcessVisualStage(context.Background(), p); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Verify raw source video was deleted from S3
+	storage.mu.Lock()
+	deleted := append([]string(nil), storage.deletedKeys...)
+	storage.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != rawVideo {
+		t.Errorf("expected raw source video %q deleted, got %v", rawVideo, deleted)
+	}
+
+	// Verify fan-out topics
+	expectedFanout := map[string]bool{
+		constants.TopicRecordingSummarize:  false,
+		constants.TopicRecordingIndex:      false,
+		constants.TopicRecordingAnalytics:  false,
+		constants.TopicRecordingChapterize: false,
+	}
+	for _, topic := range pub.publishedTopics {
+		if _, ok := expectedFanout[topic]; ok {
+			expectedFanout[topic] = true
+		}
+	}
+	for topic, seen := range expectedFanout {
+		if !seen {
+			t.Errorf("expected fan-out topic %s to be published, got %v", topic, pub.publishedTopics)
+		}
+	}
+}
+
+func TestProcessVisualExtraction_PreExtractedKeyframes_And_BoundedParallel(t *testing.T) {
+	svc, mock, storage := setupVisualTestService(t)
+
+	recID := uuid.New()
+	rec := &models.Recording{
+		BaseModel:        models.BaseModel{ID: recID},
+		OriginalFilename: "yt_video.m4a",
+		SelectedTemplate: constants.TemplateKeyLecture,
+	}
+	kfKeys := []string{
+		"recordings/" + recID.String() + "/keyframes/0001_5.00.jpg",
+		"recordings/" + recID.String() + "/keyframes/0002_15.50.jpg",
+		"recordings/" + recID.String() + "/keyframes/0003_30.00.jpg",
+		"recordings/" + recID.String() + "/keyframes/0004_45.00.jpg",
+	}
+	p := queue.RecordingPipelinePayload{
+		RecordingID:   recID,
+		KeyframePaths: kfKeys,
+	}
+
+	var visionCalls int
+	var activeCalls int
+	var maxActiveCalls int
+	var visionMu sync.Mutex
+	svc.SetVisionAnalyzer(&mockVisionAnalyzer{
+		analyzeFn: func(ctx context.Context, imgBytes []byte, mimeType string, prompt string) (*dtos.KeyframeAnalysisResult, error) {
+			visionMu.Lock()
+			visionCalls++
+			activeCalls++
+			if activeCalls > maxActiveCalls {
+				maxActiveCalls = activeCalls
+			}
+			visionMu.Unlock()
+
+			time.Sleep(15 * time.Millisecond)
+
+			visionMu.Lock()
+			activeCalls--
+			visionMu.Unlock()
+			return &dtos.KeyframeAnalysisResult{
+				CueType:       constants.VisualCueTypeSlide,
+				Title:         "Lecture Slide",
+				ExtractedText: "Slide content",
+				VisualSummary: "Diagram",
+				Confidence:    0.92,
+			}, nil
+		},
+	})
+
+	// Expect ListVideoKeyframesByRecordingID (stale cleanup check) -> empty
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "video_keyframes" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	rows := sqlmock.NewRows([]string{"id", "metadata", "created_at", "updated_at"})
+	for range kfKeys {
+		rows.AddRow(uuid.New(), []byte("{}"), time.Now(), time.Now())
+	}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "video_keyframes"`).WillReturnRows(rows)
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings"`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ProcessVisualExtraction(context.Background(), rec, p, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Pre-extracted keyframes should NOT be re-uploaded
+	if storage.uploadCalls != 0 {
+		t.Errorf("expected 0 upload calls for pre-extracted keyframes, got %d", storage.uploadCalls)
+	}
+	if visionCalls != len(kfKeys) {
+		t.Errorf("expected %d vision calls, got %d", len(kfKeys), visionCalls)
+	}
+	const expectedMaxConcurrency = 5
+	if maxActiveCalls < 2 || maxActiveCalls > expectedMaxConcurrency {
+		t.Errorf("expected bounded concurrent vision calls in [2, %d], got %d", expectedMaxConcurrency, maxActiveCalls)
+	}
+	if rec.AnalyticsData["keyframes_count"] != len(kfKeys) {
+		t.Errorf("expected keyframes_count %d, got %v", len(kfKeys), rec.AnalyticsData["keyframes_count"])
+	}
+}
+
+func TestProcessVisualExtraction_DeletesStaleS3KeyframesOnReExtract(t *testing.T) {
+	svc, mock, storage := setupVisualTestService(t)
+
+	recID := uuid.New()
+	rec := &models.Recording{
+		BaseModel:        models.BaseModel{ID: recID},
+		OriginalFilename: "slides.mp4",
+	}
+	p := queue.RecordingPipelinePayload{
+		RecordingID: recID,
+		SourcePath:  "recordings/" + recID.String() + "/slides.mp4",
+	}
+
+	svc.SetVisualExtractor(&mockVisualExtractor{
+		extractFn: func(ctx context.Context, input io.Reader, filename string, opts dtos.KeyframeExtractionOptions) ([]dtos.ExtractedKeyframe, error) {
+			return []dtos.ExtractedKeyframe{
+				{TimestampSeconds: 1.0, ImageBytes: []byte("new-frame"), MimeType: "image/jpeg", SequenceOrder: 1},
+			}, nil
+		},
+	})
+	svc.SetVisionAnalyzer(&mockVisionAnalyzer{})
+
+	staleKey := "recordings/" + recID.String() + "/keyframes/old_0001.jpg"
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "s3_image_url"}).
+			AddRow(uuid.New(), recID, staleKey))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "video_keyframes" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "video_keyframes"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "metadata", "created_at", "updated_at"}).
+			AddRow(uuid.New(), []byte("{}"), time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings"`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ProcessVisualExtraction(context.Background(), rec, p, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	storage.mu.Lock()
+	deleted := append([]string(nil), storage.deletedKeys...)
+	storage.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != staleKey {
+		t.Errorf("expected stale S3 keyframe %q deleted, got %v", staleKey, deleted)
 	}
 }
 

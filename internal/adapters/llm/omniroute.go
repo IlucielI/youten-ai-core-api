@@ -54,10 +54,11 @@ func NewOmniRoute(cfg config.Config, customClient ...*http.Client) *OmniRouteLLM
 	}
 
 	return &OmniRouteLLM{
-		baseURL:    baseURL,
-		apiKey:     strings.TrimSpace(cfg.LLMAPIKey),
-		model:      model,
-		httpClient: client,
+		baseURL:     baseURL,
+		apiKey:      strings.TrimSpace(cfg.LLMAPIKey),
+		model:       model,
+		visionModel: strings.TrimSpace(cfg.LLMVisionModel),
+		httpClient:  client,
 	}
 }
 

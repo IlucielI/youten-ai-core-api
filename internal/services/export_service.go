@@ -115,6 +115,11 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 		return nil, fmt.Errorf("failed to fetch highlights: %w", err)
 	}
 
+	keyframes, err := s.repo.ListVideoKeyframesByRecordingID(ctx, id)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("failed to fetch video keyframes: %w", err)
+	}
+
 	baseName := strutil.SanitizeFilename(rec.Title, fmt.Sprintf("recording_%s", rec.ID.String()[:8]))
 	if summary != nil && summary.Version > 0 {
 		baseName = fmt.Sprintf("%s_v%d", baseName, summary.Version)
@@ -122,7 +127,7 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 
 	switch expFormat {
 	case constants.ExportFormatMarkdown:
-		data := buildMarkdownExport(rec, summary, chapters, highlights, segments)
+		data := buildMarkdownExport(rec, summary, chapters, highlights, segments, keyframes)
 		return &dtos.ExportResult{
 			Filename:    baseName + "_mom.md",
 			ContentType: "text/markdown; charset=utf-8",
@@ -130,7 +135,7 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 		}, nil
 
 	case constants.ExportFormatTxt:
-		data := buildTextExport(rec, summary, chapters, highlights, segments)
+		data := buildTextExport(rec, summary, chapters, highlights, segments, keyframes)
 		return &dtos.ExportResult{
 			Filename:    baseName + "_mom.txt",
 			ContentType: "text/plain; charset=utf-8",
@@ -138,7 +143,7 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 		}, nil
 
 	case constants.ExportFormatJSON:
-		data, jErr := buildJSONExport(rec, summary, chapters, highlights, segments)
+		data, jErr := buildJSONExport(rec, summary, chapters, highlights, segments, keyframes)
 		if jErr != nil {
 			return nil, fmt.Errorf("failed to marshal export json: %w", jErr)
 		}
@@ -149,7 +154,7 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 		}, nil
 
 	case constants.ExportFormatPDF:
-		textContent := buildTextExport(rec, summary, chapters, highlights, segments)
+		textContent := buildTextExport(rec, summary, chapters, highlights, segments, keyframes)
 		pdfBytes := generateStandardPDF(rec.Title, textContent)
 		return &dtos.ExportResult{
 			Filename:    baseName + "_mom.pdf",
@@ -158,7 +163,7 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 		}, nil
 
 	case constants.ExportFormatDocx:
-		docxBytes, dErr := buildDocxExport(rec, summary, chapters, highlights, segments)
+		docxBytes, dErr := buildDocxExport(rec, summary, chapters, highlights, segments, keyframes)
 		if dErr != nil {
 			return nil, fmt.Errorf("failed to generate docx export: %w", dErr)
 		}
@@ -1051,7 +1056,7 @@ func computeExportAnalytics(segments []models.TranscriptSegment) *dtos.JSONExpor
 // 2. Transkrip (Diarized Transcript)
 // 3. Sorotan & Bab (Highlights & Chapter Breakdown)
 // 4. Analitik (Conversation & Speaker Analytics)
-func buildMarkdownExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment) string {
+func buildMarkdownExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) string {
 	var sb strings.Builder
 
 	sb.WriteString(fmt.Sprintf("# %s\n\n", rec.Title))
@@ -1163,6 +1168,25 @@ func buildMarkdownExport(rec *models.Recording, summary *models.Summary, chapter
 		}
 	}
 
+	// 5. CATATAN VISUAL & SLIDE
+	if len(keyframes) > 0 {
+		sb.WriteString("## 5. Catatan Visual & Slide (Visual Notes / Slides)\n\n")
+		for _, kf := range keyframes {
+			title := strings.TrimSpace(kf.Title)
+			if title == "" {
+				title = kf.CueType
+			}
+			sb.WriteString(fmt.Sprintf("### [%s] %s (%s)\n\n", timeutil.FormatTimestamp(kf.TimestampSeconds), title, kf.CueType))
+			if strings.TrimSpace(kf.VisualSummary) != "" {
+				sb.WriteString(fmt.Sprintf("- **Ringkasan Visual:** %s\n", strings.TrimSpace(kf.VisualSummary)))
+			}
+			if strings.TrimSpace(kf.ExtractedText) != "" {
+				sb.WriteString(fmt.Sprintf("- **Teks Layar:** %s\n", strings.TrimSpace(kf.ExtractedText)))
+			}
+			sb.WriteString("\n")
+		}
+	}
+
 	return sb.String()
 }
 
@@ -1171,7 +1195,7 @@ func buildMarkdownExport(rec *models.Recording, summary *models.Summary, chapter
 // 2. Transkrip (Diarized Transcript)
 // 3. Sorotan & Bab (Highlights & Chapters)
 // 4. Analitik (Conversation & Speaker Analytics)
-func buildTextExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment) string {
+func buildTextExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) string {
 	var sb strings.Builder
 
 	border := strings.Repeat("=", 72)
@@ -1300,10 +1324,31 @@ func buildTextExport(rec *models.Recording, summary *models.Summary, chapters []
 		}
 	}
 
+	// 5. CATATAN VISUAL & SLIDE
+	if len(keyframes) > 0 {
+		sb.WriteString(divider + "\n")
+		sb.WriteString("5. CATATAN VISUAL & SLIDE (VISUAL NOTES / SLIDES)\n")
+		sb.WriteString(divider + "\n")
+		for _, kf := range keyframes {
+			title := strings.TrimSpace(kf.Title)
+			if title == "" {
+				title = kf.CueType
+			}
+			sb.WriteString(fmt.Sprintf("[%s] %s (%s)\n", timeutil.FormatTimestamp(kf.TimestampSeconds), title, kf.CueType))
+			if strings.TrimSpace(kf.VisualSummary) != "" {
+				sb.WriteString(fmt.Sprintf("   Ringkasan: %s\n", strings.TrimSpace(kf.VisualSummary)))
+			}
+			if strings.TrimSpace(kf.ExtractedText) != "" {
+				sb.WriteString(fmt.Sprintf("   Teks:      %s\n", strings.TrimSpace(kf.ExtractedText)))
+			}
+		}
+		sb.WriteString("\n")
+	}
+
 	return sb.String()
 }
 
-func buildJSONExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment) ([]byte, error) {
+func buildJSONExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) ([]byte, error) {
 	formatted := formatSummaryContent(summary)
 	summaryVersion := 0
 	templateCategory := ""
@@ -1376,6 +1421,16 @@ func buildJSONExport(rec *models.Recording, summary *models.Summary, chapters []
 			StartTime: s.StartTime,
 			EndTime:   s.EndTime,
 			Text:      s.Text,
+		})
+	}
+
+	for _, kf := range keyframes {
+		payload.VisualKeyframes = append(payload.VisualKeyframes, dtos.JSONExportVisualKeyframe{
+			TimestampSeconds: kf.TimestampSeconds,
+			CueType:          kf.CueType,
+			Title:            kf.Title,
+			ExtractedText:    kf.ExtractedText,
+			VisualSummary:    kf.VisualSummary,
 		})
 	}
 
@@ -1530,7 +1585,7 @@ func generateStandardPDF(title string, textContent string) []byte {
 
 // buildDocxExport compiles a comprehensive, executive-ready Office Open XML (.docx) document
 // containing meeting metadata, executive summary, action items, chapters, and diarized transcript.
-func buildDocxExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment) ([]byte, error) {
+func buildDocxExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) ([]byte, error) {
 	doc := docx.New()
 
 	// 1. Title
@@ -1634,6 +1689,30 @@ func buildDocxExport(rec *models.Recording, summary *models.Summary, chapters []
 			timeStr := fmt.Sprintf("%s - %s", timeutil.FormatTimestamp(seg.StartTime), timeutil.FormatTimestamp(seg.EndTime))
 			doc.AddTranscriptTurn(speaker, timeStr, seg.Text)
 		}
+	}
+
+	// 8. Catatan Visual & Slide (Visual Notes / Slides)
+	if len(keyframes) > 0 {
+		doc.AddHeading1("5. Catatan Visual & Slide (Visual Notes / Slides)")
+		headers := []string{"Waktu", "Tipe", "Judul & Ringkasan Visual"}
+		rows := make([][]string, len(keyframes))
+		for i, kf := range keyframes {
+			title := strings.TrimSpace(kf.Title)
+			detail := strings.TrimSpace(kf.VisualSummary)
+			if strings.TrimSpace(kf.ExtractedText) != "" {
+				if detail != "" {
+					detail += "\n"
+				}
+				detail += strings.TrimSpace(kf.ExtractedText)
+			}
+			if title != "" && detail != "" {
+				detail = title + " - " + detail
+			} else if title != "" {
+				detail = title
+			}
+			rows[i] = []string{timeutil.FormatTimestamp(kf.TimestampSeconds), kf.CueType, detail}
+		}
+		doc.AddTable(headers, rows)
 	}
 
 	return doc.Bytes()

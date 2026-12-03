@@ -1035,6 +1035,10 @@ func TestControllers_ExportRecording_Success_Markdown(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	ctrls.ExportRecording(c)
 
 	if w.Code != http.StatusOK {
@@ -1079,6 +1083,10 @@ func TestControllers_ExportRecording_Success_JSON(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	ctrls.ExportRecording(c)
 
 	if w.Code != http.StatusOK {
@@ -1117,6 +1125,10 @@ func TestControllers_ExportRecording_Success_PDF(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
@@ -1161,6 +1173,10 @@ func TestControllers_ExportRecording_Success_Txt(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 

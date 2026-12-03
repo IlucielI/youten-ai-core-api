@@ -759,3 +759,410 @@ func TestPipelineService_TranscribeAudioAdaptive(t *testing.T) {
 	}
 }
 
+func TestProcessTranscription_SilentVideo_DispatchesVisualStage(t *testing.T) {
+	svc, mock, pub, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	sourceVideo := "recordings/" + recID.String() + "/silent_demo.mp4"
+	audioKey := "recordings/" + recID.String() + "/audio.mp3"
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "original_filename", "source_media_url", "audio_url", "output_language"}).
+			AddRow(recID, "silent_demo.mp4", &sourceVideo, &audioKey, "en"))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusTranscribing, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	svc.SetSTT(&stt.MockSTT{
+		TranscribeFunc: func(ctx context.Context, reader io.Reader, filename string, opts dtos.STTOptions) (*dtos.TranscriptionResult, error) {
+			return &dtos.TranscriptionResult{Text: "", Segments: nil}, nil
+		},
+	})
+
+	pub.publishedTopics = nil
+	p := queue.RecordingPipelinePayload{
+		RecordingID: recID,
+		AudioPath:   audioKey,
+	}
+	if err := svc.ProcessTranscription(context.Background(), p); err != nil {
+		t.Fatalf("expected silent video to dispatch visual stage without error, got: %v", err)
+	}
+	if len(pub.publishedTopics) != 1 || pub.publishedTopics[0] != constants.TopicRecordingVisual {
+		t.Errorf("expected TopicRecordingVisual published, got %v", pub.publishedTopics)
+	}
+}
+
+func TestProcessSummarization_SilentVideoFallback_UsesKeyframes(t *testing.T) {
+	svc, mock, pub, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "selected_template", "output_language", "status"}).
+			AddRow(recID, constants.TemplateKeyGeneral, "en", models.RecordingStatusTranscribing))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusSummarizing, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	mock.ExpectQuery(`SELECT \* FROM "templates" WHERE category_key = \$1.*`).
+		WithArgs(constants.TemplateKeyGeneral, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectQuery(`SELECT \* FROM "templates" WHERE category_key = \$1.*`).
+		WithArgs(constants.TemplateKeyGeneral, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	// Empty transcript segments
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	// Visual keyframes exist for silent video
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
+			AddRow(uuid.New(), recID, 5.0, constants.VisualCueTypeSlide, "Product Demo", "Signup Flow", "Shows user onboarding steps"))
+
+	svc.SetLLM(&llm.MockLLM{
+		GenerateStructuredFunc: func(ctx context.Context, systemPrompt, userContent string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+			if !strings.Contains(userContent, "Product Demo") {
+				return nil, errors.New("summarization prompt missing keyframe title: " + userContent)
+			}
+			if !strings.Contains(userContent, "Signup Flow") {
+				return nil, errors.New("summarization prompt missing keyframe extracted text: " + userContent)
+			}
+			if !strings.Contains(userContent, "Shows user onboarding steps") {
+				return nil, errors.New("summarization prompt missing keyframe visual summary: " + userContent)
+			}
+			return &dtos.StructuredResponse{
+				RawJSON: `{"executive_summary":"Silent product demo walkthrough"}`,
+			}, nil
+		},
+	})
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "summaries" SET .*`).
+		WithArgs(false, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "summaries"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	// CheckAndCompleteRecording -> FindActiveSummaryByRecordingID, ListTranscriptChunksByRecordingID
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}).AddRow(uuid.New(), recID))
+	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	pub.publishedTopics = nil
+	if err := svc.ProcessSummarization(context.Background(), queue.RecordingPipelinePayload{RecordingID: recID}); err != nil {
+		t.Fatalf("expected silent video summarization to succeed, got: %v", err)
+	}
+}
+
+func TestProcessIndexing_SilentVideoFallback_UsesKeyframes(t *testing.T) {
+	svc, mock, _, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).
+			AddRow(recID, models.RecordingStatusTranscribing))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusIndexing, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	// Empty transcript segments
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	// Visual keyframes exist
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
+			AddRow(uuid.New(), recID, 10.0, constants.VisualCueTypeScreenShare, "Dashboard", "MRR $50k", "Revenue chart"))
+
+	var capturedTexts []string
+	svc.SetEmbedding(&embedding.MockEmbedding{
+		CreateEmbeddingsFunc: func(ctx context.Context, texts []string) ([][]float32, error) {
+			capturedTexts = append(capturedTexts, texts...)
+			res := make([][]float32, len(texts))
+			for i := range texts {
+				res[i] = make([]float32, 1536)
+			}
+			return res, nil
+		},
+	})
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "transcript_chunks" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "transcript_chunks"`).
+		WithArgs(recID, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(uuid.New(), time.Now()))
+	mock.ExpectCommit()
+
+	// CheckAndCompleteRecording
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uuid.New()))
+
+	if err := svc.ProcessIndexing(context.Background(), queue.RecordingPipelinePayload{RecordingID: recID}); err != nil {
+		t.Fatalf("expected silent video indexing to succeed, got: %v", err)
+	}
+	joined := strings.Join(capturedTexts, "\n")
+	if !strings.Contains(joined, "MRR $50k") || !strings.Contains(joined, "Revenue chart") {
+		t.Errorf("expected keyframe content in indexed chunks, got: %v", capturedTexts)
+	}
+}
+
+func TestProcessChapterization_SilentVideoFallback_UsesKeyframes(t *testing.T) {
+	svc, mock, _, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).
+			AddRow(recID, models.RecordingStatusTranscribing))
+
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
+			AddRow(uuid.New(), recID, 0.0, constants.VisualCueTypeSlide, "Intro Slide", "Welcome", "Opening slide"))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "chapters" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "chapters"`).
+		WithArgs(recID, "Chapter 1: Intro Slide", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "highlights" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "highlights"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	if err := svc.ProcessChapterization(context.Background(), queue.RecordingPipelinePayload{RecordingID: recID}); err != nil {
+		t.Fatalf("expected silent video chapterization to succeed, got: %v", err)
+	}
+}
+
+func TestResumeRecordingPipeline_SilentVideo_WithKeyframes_SkipsTranscribe(t *testing.T) {
+	svc, mock, pub, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	audioURL := "recordings/" + recID.String() + "/audio.mp3"
+	sourceURL := "recordings/" + recID.String() + "/video.mp4"
+	rec := &models.Recording{
+		BaseModel:        models.BaseModel{ID: recID},
+		Status:           models.RecordingStatusFailed,
+		AudioURL:         &audioURL,
+		SourceMediaURL:   &sourceURL,
+		SelectedTemplate: constants.TemplateKeyGeneral,
+		OutputLanguage:   "en",
+		AnalyticsData:    models.JSONMap{"visual_status": models.RecordingStatusCompleted},
+	}
+
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}).AddRow(uuid.New(), recID))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusTranscribing, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	pub.publishedTopics = nil
+	payload, err := svc.ResumeRecordingPipeline(context.Background(), rec)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if payload.SourcePath != sourceURL {
+		t.Errorf("expected SourcePath %q populated, got %q", sourceURL, payload.SourcePath)
+	}
+	for _, topic := range pub.publishedTopics {
+		if topic == constants.TopicRecordingTranscribe {
+			t.Fatalf("did not expect TopicRecordingTranscribe when keyframes exist")
+		}
+	}
+	if len(pub.publishedTopics) != 2 {
+		t.Errorf("expected Summarize and Index fan-out (2 topics), got %v", pub.publishedTopics)
+	}
+}
+
+type mockVideoMediaExtractor struct {
+	extractMediaFn func(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error)
+}
+
+func (m *mockVideoMediaExtractor) Supports(rawURL string) bool { return true }
+func (m *mockVideoMediaExtractor) ExtractID(rawURL string) (string, error) {
+	return "vid123", nil
+}
+func (m *mockVideoMediaExtractor) NormalizeURL(rawURL string) (string, error) {
+	return rawURL, nil
+}
+func (m *mockVideoMediaExtractor) FetchMetadata(ctx context.Context, rawURL string) (*dtos.MediaMetadata, error) {
+	return &dtos.MediaMetadata{Title: "YT Video"}, nil
+}
+func (m *mockVideoMediaExtractor) ExtractAudio(ctx context.Context, rawURL string) (*dtos.ExtractedAudio, error) {
+	return nil, errors.New("should call ExtractMedia instead of ExtractAudio")
+}
+func (m *mockVideoMediaExtractor) ExtractMedia(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error) {
+	return m.extractMediaFn(ctx, rawURL, opts)
+}
+
+type mockCapturingPublisher struct {
+	topics   []string
+	payloads []queue.RecordingPipelinePayload
+}
+
+func (m *mockCapturingPublisher) Ping(ctx context.Context) error { return nil }
+func (m *mockCapturingPublisher) Publish(ctx context.Context, topic string, payload any) error {
+	m.topics = append(m.topics, topic)
+	if p, ok := payload.(queue.RecordingPipelinePayload); ok {
+		m.payloads = append(m.payloads, p)
+	}
+	return nil
+}
+func (m *mockCapturingPublisher) MustPublish(ctx context.Context, topic string, payload any) {
+	_ = m.Publish(ctx, topic, payload)
+}
+
+func TestProcessImport_VideoMediaLinkExtractor_UploadsKeyframes(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to open sqlmock: %v", err)
+	}
+	defer sqlDB.Close()
+
+	gormDB, err := gorm.Open(gormPostgres.New(gormPostgres.Config{Conn: sqlDB}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to init gorm: %v", err)
+	}
+
+	repo := repositories.New(gormDB)
+	storage := &mockVisualStorage{}
+	pub := &mockCapturingPublisher{}
+	svc := services.New(config.Config{S3BucketName: "test-bucket", DefaultMaxLinkImportSizeMB: 100}, repo, storage)
+	svc.SetPublisher(pub)
+	svc.SetMediaLinkExtractor(&mockVideoMediaExtractor{
+		extractMediaFn: func(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error) {
+			return &dtos.ExtractedMedia{
+				Audio: &dtos.ExtractedAudio{
+					Stream:          io.NopCloser(strings.NewReader("mp3-bytes")),
+					SizeBytes:       9,
+					DurationSeconds: 60,
+					Title:           "Imported Video",
+				},
+				Keyframes: []dtos.ExtractedKeyframe{
+					{SequenceOrder: 1, TimestampSeconds: 3.5, ImageBytes: []byte("jpg1"), MimeType: "image/jpeg"},
+					{SequenceOrder: 2, TimestampSeconds: 18.0, ImageBytes: []byte("jpg2"), MimeType: "image/jpeg"},
+				},
+			}, nil
+		},
+	})
+
+	recID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "source_type", "analytics_data"}).
+			AddRow(recID, "YouTube Video", constants.RecordingSourceTypeLink, []byte(`{"source_url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}`)))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusExtracting, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	// UpdateRecordingAudioURL
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .*`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	// UpdateRecording (title update)
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .*`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	p := queue.RecordingPipelinePayload{
+		RecordingID: recID,
+		URL:         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	}
+	if err := svc.ProcessImport(context.Background(), p); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// 1 audio + 2 keyframes = 3 uploads
+	if storage.uploadCalls != 3 {
+		t.Errorf("expected 3 uploads (1 audio + 2 keyframes), got %d", storage.uploadCalls)
+	}
+	if len(pub.topics) != 1 || pub.topics[0] != constants.TopicRecordingTranscribe {
+		t.Fatalf("expected TopicRecordingTranscribe published, got %v", pub.topics)
+	}
+	if len(pub.payloads) != 1 || len(pub.payloads[0].KeyframePaths) != 2 {
+		t.Errorf("expected 2 KeyframePaths on next payload, got %+v", pub.payloads)
+	}
+}
+

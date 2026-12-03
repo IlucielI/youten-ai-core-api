@@ -61,6 +61,7 @@ func TestWorkerServer_RegisterWorker(t *testing.T) {
 		constants.TopicRecordingExtract,
 		constants.TopicRecordingImport,
 		constants.TopicRecordingTranscribe,
+		constants.TopicRecordingVisual,
 		constants.TopicRecordingSummarize,
 		constants.TopicRecordingIndex,
 		constants.TopicRecordingAnalytics,
@@ -92,6 +93,9 @@ func TestWorkerServer_Handlers_NilServiceOrBadJSON(t *testing.T) {
 	if server.HandleRecordingTranscribe(ctx, goodJSON) {
 		t.Error("expected false when svc is nil")
 	}
+	if server.HandleRecordingVisual(ctx, goodJSON) {
+		t.Error("expected false when svc is nil")
+	}
 	if server.HandleRecordingSummarize(ctx, goodJSON) {
 		t.Error("expected false when svc is nil")
 	}
@@ -116,6 +120,9 @@ func TestWorkerServer_Handlers_NilServiceOrBadJSON(t *testing.T) {
 		t.Error("expected false on bad json")
 	}
 	if server.HandleRecordingTranscribe(ctx, badJSON) {
+		t.Error("expected false on bad json")
+	}
+	if server.HandleRecordingVisual(ctx, badJSON) {
 		t.Error("expected false on bad json")
 	}
 	if server.HandleRecordingSummarize(ctx, badJSON) {

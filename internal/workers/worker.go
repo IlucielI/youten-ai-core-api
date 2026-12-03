@@ -102,6 +102,15 @@ func (w *WorkerServer) RegisterWorker() {
 		WithIdleTimeout(defaultIdleReap),
 	)
 
+	// Visual intelligence & keyframe analysis: bounded-parallel Vision LLM + S3 keyframes
+	w.subscribe(
+		constants.TopicRecordingVisual,
+		w.HandleRecordingVisual,
+		WithConcurrency(4),
+		WithPrefetch(8),
+		WithIdleTimeout(defaultIdleReap),
+	)
+
 	// Structured LLM Summarization: I/O bound to LLM API, scale up to 6 workers
 	w.subscribe(
 		constants.TopicRecordingSummarize,
@@ -314,6 +323,33 @@ func (w *WorkerServer) HandleRecordingTranscribe(ctx context.Context, msg []byte
 		return false
 	}
 	log.Printf("[WORKER] Finished Transcription for recording %s in %s (req_id=%s)", p.RecordingID.String(), time.Since(start).Round(time.Millisecond), p.RequestID)
+	return true
+}
+
+// HandleRecordingVisual handles visual keyframe extraction, Vision LLM analysis, and downstream fan-out.
+func (w *WorkerServer) HandleRecordingVisual(ctx context.Context, msg []byte) bool {
+	if w.svc == nil {
+		return false
+	}
+	var p queue.RecordingPipelinePayload
+	if err := queue.Parse(msg, &p); err != nil {
+		log.Printf("[WORKER ERROR] failed to parse visual payload: %v", err)
+		return false
+	}
+	if p.RequestID != "" {
+		ctx = ctxmeta.WithRequestID(ctx, p.RequestID)
+	}
+
+	stageCtx, cancel := context.WithTimeout(ctx, DefaultStageTimeout)
+	defer cancel()
+
+	start := time.Now()
+	log.Printf("[WORKER] Started Visual Intelligence for recording %s (req_id=%s)", p.RecordingID.String(), p.RequestID)
+	if err := w.svc.ProcessVisualStage(stageCtx, p); err != nil {
+		log.Printf("[WORKER ERROR] Visual intelligence failed for recording %s in %s: %v (req_id=%s)", p.RecordingID.String(), time.Since(start).Round(time.Millisecond), err, p.RequestID)
+		return false
+	}
+	log.Printf("[WORKER] Finished Visual Intelligence for recording %s in %s (req_id=%s)", p.RecordingID.String(), time.Since(start).Round(time.Millisecond), p.RequestID)
 	return true
 }
 

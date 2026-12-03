@@ -5,6 +5,7 @@ const (
 	TopicRecordingUploaded   = "recording.uploaded"
 	TopicRecordingExtract    = "recording.extract"
 	TopicRecordingTranscribe = "recording.transcribe"
+	TopicRecordingVisual     = "recording.visual"
 	TopicRecordingSummarize  = "recording.summarize"
 	TopicRecordingIndex      = "recording.index"
 	TopicRecordingAnalytics  = "recording.analytics"

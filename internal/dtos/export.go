@@ -28,6 +28,7 @@ type JSONExportPayload struct {
 	Chapters         []JSONExportChapter       `json:"chapters,omitempty"`
 	Highlights       []JSONExportHighlight     `json:"highlights,omitempty"`
 	Transcript       []JSONExportTranscriptSeg `json:"transcript,omitempty"`
+	VisualKeyframes  []JSONExportVisualKeyframe `json:"visual_keyframes,omitempty"`
 	Analytics        *JSONExportAnalytics      `json:"analytics,omitempty"`
 }
 
@@ -70,6 +71,15 @@ type JSONExportTranscriptSeg struct {
 	StartTime float64 `json:"start_time"`
 	EndTime   float64 `json:"end_time"`
 	Text      string  `json:"text"`
+}
+
+// JSONExportVisualKeyframe represents an extracted visual keyframe or slide note within an exported JSON document.
+type JSONExportVisualKeyframe struct {
+	TimestampSeconds float64 `json:"timestamp_seconds"`
+	CueType          string  `json:"cue_type"`
+	Title            string  `json:"title,omitempty"`
+	ExtractedText    string  `json:"extracted_text,omitempty"`
+	VisualSummary    string  `json:"visual_summary,omitempty"`
 }
 
 // FormattedSection represents a structured summary section with heading and item list for export rendering.

@@ -117,6 +117,10 @@ func TestService_ExportRecordingMOM_Success_Markdown_Owner(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "title", "note", "start_time", "end_time"}).
 			AddRow(uuid.New(), recID, &hTitle, &hNote, 10.0, 20.0))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "markdown", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -182,6 +186,10 @@ func TestService_ExportRecordingMOM_Success_Txt_GuestToken(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, guestToken, "txt", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -235,6 +243,10 @@ func TestService_ExportRecordingMOM_Success_JSON_PublicShare(t *testing.T) {
 
 	// Highlights
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
@@ -294,6 +306,10 @@ func TestService_ExportRecordingMOM_Success_PDF(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "pdf", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -344,6 +360,10 @@ func TestService_ExportRecordingMOM_Docx(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
@@ -400,6 +420,10 @@ func TestService_ExportRecordingMOM_UnicodeFilename(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "txt", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -452,6 +476,10 @@ func TestService_ExportRecordingMOM_StandupSchema_StructuredFormatting(t *testin
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "title", "note", "start_time", "end_time"}).
 			AddRow(uuid.New(), recID, &hTitle, &hNote, 50.0, 70.0))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "txt", "")
 	if err != nil {
@@ -552,6 +580,10 @@ func TestService_ExportRecordingMOM_SpecificVersion(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "txt", "2")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -609,6 +641,10 @@ func TestService_ExportRecordingMOM_ExtendedTemplates(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
@@ -676,6 +712,10 @@ func TestService_ExportRecordingMOM_EnrichedDiscussionTopicsAndOpenPoints(t *tes
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
@@ -775,6 +815,10 @@ func TestService_ExportRecordingMOM_MOMRichTemplateCoverage(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	resMD, err := svc.ExportRecordingMOM(ctx, recID, "", "markdown", "")
 	if err != nil {
 		t.Fatalf("unexpected markdown export error: %v", err)
@@ -822,6 +866,10 @@ func TestService_ExportRecordingMOM_MOMRichTemplateCoverage(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	resJSON, err := svc.ExportRecordingMOM(ctx, recID, "", "json", "")
 	if err != nil {
 		t.Fatalf("unexpected json export error: %v", err)
@@ -865,6 +913,10 @@ func TestService_ExportRecordingMOM_MOMRichTemplateCoverage(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
 	mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
@@ -945,6 +997,10 @@ func TestService_ExportRecordingMOM_LectureAndTechReviewTemplates(t *testing.T) 
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "markdown", "")
 	if err != nil {
 		t.Fatalf("unexpected export error: %v", err)
@@ -1013,6 +1069,10 @@ func TestService_ExportRecordingMOM_MusicLyricsAndGeneralTemplates(t *testing.T)
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
 	res, err := svc.ExportRecordingMOM(ctx, recID, "", "markdown", "")
 	if err != nil {
 		t.Fatalf("unexpected export error: %v", err)
@@ -1027,5 +1087,76 @@ func TestService_ExportRecordingMOM_MusicLyricsAndGeneralTemplates(t *testing.T)
 	}
 	if !strings.Contains(content, "Analisis Suasana & Emosi") || !strings.Contains(content, "Suasana Hati: Nostalgic") || !strings.Contains(content, "Analisis Sentimen: Uplifting melancholia") {
 		t.Errorf("expected emotional tone with sentiment analysis in export, got: %s", content)
+	}
+}
+
+func TestService_ExportRecordingMOM_IncludesVisualKeyframes_AllFormats(t *testing.T) {
+	recID := uuid.New()
+	userID := uuid.New()
+	now := time.Now()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID})
+
+	formats := []string{"markdown", "txt", "json", "pdf", "docx"}
+	for _, format := range formats {
+		t.Run(format, func(t *testing.T) {
+			svc, mock, _, _ := setupRecordingTestService(t)
+
+			mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+				WithArgs(recID, 1).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "title", "duration_seconds", "status", "created_at", "user_id"}).
+					AddRow(recID, "Architecture Deck", 120.0, "COMPLETED", now, &userID))
+
+			mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE ORDER BY version DESC.*LIMIT \$2`).
+				WithArgs(recID, 1).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "is_active", "markdown_content"}).
+					AddRow(uuid.New(), recID, 1, true, "Overview of system architecture."))
+
+			mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1 ORDER BY sequence_order ASC, start_time ASC`).
+				WithArgs(recID).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+			mock.ExpectQuery(`SELECT \* FROM "chapters" WHERE recording_id = \$1 ORDER BY sequence_order ASC, start_time ASC.*`).
+				WithArgs(recID, 100).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+			mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+				WithArgs(recID).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+			mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+				WithArgs(recID).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
+					AddRow(uuid.New(), recID, 15.0, constants.VisualCueTypeSlide, "System Topology", "API Gateway -> Core Service", "Shows microservices diagram"))
+
+			res, err := svc.ExportRecordingMOM(ctx, recID, "", format, "")
+			if err != nil {
+				t.Fatalf("unexpected error for format %s: %v", format, err)
+			}
+			if len(res.Data) == 0 {
+				t.Fatalf("expected non-empty export data for format %s", format)
+			}
+
+			if format == "markdown" || format == "txt" {
+				content := string(res.Data)
+				if !strings.Contains(strings.ToUpper(content), "VISUAL NOTES / SLIDES") || !strings.Contains(content, "System Topology") {
+					t.Errorf("expected Visual Notes / Slides section in %s export, got:\n%s", format, content)
+				}
+			}
+			if format == "json" {
+				var payload dtos.JSONExportPayload
+				if err := json.Unmarshal(res.Data, &payload); err != nil {
+					t.Fatalf("failed to unmarshal JSON export: %v", err)
+				}
+				if len(payload.VisualKeyframes) != 1 || payload.VisualKeyframes[0].Title != "System Topology" {
+					t.Errorf("expected 1 visual keyframe in JSON export, got %+v", payload.VisualKeyframes)
+				}
+			}
+			if format == "pdf" && !bytes.HasPrefix(res.Data, []byte("%PDF-")) {
+				t.Errorf("expected valid PDF header")
+			}
+			if format == "docx" && !bytes.HasPrefix(res.Data, []byte("PK")) {
+				t.Errorf("expected valid DOCX zip header")
+			}
+		})
 	}
 }

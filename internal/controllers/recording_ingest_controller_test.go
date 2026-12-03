@@ -594,6 +594,10 @@ func TestControllers_RetryRecording_Success_HeaderToken(t *testing.T) {
 		WithArgs(recID).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
 	mock.ExpectBegin()
 	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
 		WithArgs(models.RecordingStatusQueued, sqlmock.AnyArg(), recID).

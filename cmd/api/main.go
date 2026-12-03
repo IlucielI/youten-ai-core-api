@@ -130,7 +130,7 @@ func main() {
 
 	// Initialize AI & Media provider adapters
 	sttAdapter := stt.NewOmniRoute(cfg)
-	llmAdapter := llm.NewOmniRoute(cfg)
+	llmAdapter := llm.NewOmniRoute(cfg).WithVisionModel(cfg.LLMVisionModel)
 	embeddingAdapter := embedding.NewOmniRoute(cfg)
 
 	var audioExtractor services.AudioExtractor = audio.NewFFmpeg()

@@ -569,7 +569,12 @@ func (s *Service) retrieveFullTranscriptContext(
 		return nil, nil
 	}
 	segments, err := s.repo.ListTranscriptSegmentsByRecordingID(ctx, recID)
+	keyframes, _ := s.repo.ListVideoKeyframesByRecordingID(ctx, recID)
+
 	if err != nil || len(segments) == 0 {
+		if len(keyframes) > 0 {
+			return buildVisualKeyframeChunks(keyframes, 0), nil
+		}
 		return s.retrieveVectorTopKChunks(ctx, recID, query, constants.DefaultRecordingChatTopK)
 	}
 
@@ -578,6 +583,9 @@ func (s *Service) retrieveFullTranscriptContext(
 		OverlapTokens: 0,
 	})
 	if len(allChunks) == 0 {
+		if len(keyframes) > 0 {
+			return buildVisualKeyframeChunks(keyframes, 0), nil
+		}
 		return s.retrieveVectorTopKChunks(ctx, recID, query, constants.DefaultRecordingChatTopK)
 	}
 
@@ -586,12 +594,15 @@ func (s *Service) retrieveFullTranscriptContext(
 		totalTokens += EstimateTokens(c.Content)
 	}
 	if totalTokens <= constants.FullTranscriptMaxBudgetTokens {
+		allChunks = append(allChunks, buildVisualKeyframeChunks(keyframes, len(allChunks))...)
 		return allChunks, nil
 	}
 
 	sampled := sampleChronologicalChunks(allChunks, constants.FullTranscriptSampledChronologicalCap)
 	vectorChunks, vectorIDs := s.retrieveVectorTopKChunks(ctx, recID, query, constants.DefaultRecordingChatTopK)
-	return mergeChronologicalAndVectorChunks(sampled, vectorChunks), vectorIDs
+	merged := mergeChronologicalAndVectorChunks(sampled, vectorChunks)
+	merged = append(merged, buildVisualKeyframeChunks(keyframes, len(merged))...)
+	return merged, vectorIDs
 }
 
 func sampleChronologicalChunks(chunks []dtos.TranscriptChunkData, maxCount int) []dtos.TranscriptChunkData {

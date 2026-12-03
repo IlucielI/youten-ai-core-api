@@ -956,6 +956,10 @@ func TestService_InitiateRecordingChatStream_AdaptiveFullTranscript(t *testing.T
 			AddRow(uuid.New(), recID, "Speaker 1", "Alice", 0.0, 15.0, "Opening remarks on database sharding.", 1).
 			AddRow(uuid.New(), recID, "Speaker 2", "Bob", 1800.0, 1820.0, "Closing agreement on zero-downtime migration.", 2))
 
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
 	var capturedUserPrompt string
 	mockLLM.StreamChatResponseFunc = func(ctx context.Context, systemPrompt string, messages []dtos.ChatMessageInput, opts dtos.ChatOptions) (<-chan dtos.StreamChunk, error) {
 		for _, m := range messages {
@@ -981,5 +985,70 @@ func TestService_InitiateRecordingChatStream_AdaptiveFullTranscript(t *testing.T
 	if !strings.Contains(capturedUserPrompt, "Opening remarks on database sharding.") ||
 		!strings.Contains(capturedUserPrompt, "Closing agreement on zero-downtime migration.") {
 		t.Errorf("expected full chronological segments in prompt, got:\n%s", capturedUserPrompt)
+	}
+}
+
+func TestService_InitiateRecordingChatStream_FullTranscript_IncludesVisualKeyframes(t *testing.T) {
+	svc, mock, mockLLM, _ := setupChatTestService(t)
+	recID := uuid.New()
+	ownerID := uuid.New()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: ownerID})
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "title"}).
+			AddRow(recID, &ownerID, "Silent Demo Video"))
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "chat_messages"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uuid.New()))
+	mock.ExpectCommit()
+
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	// Router selects full_transcript
+	mockLLM.GenerateStructuredFunc = func(ctx context.Context, systemPrompt string, userPrompt string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+		return &dtos.StructuredResponse{
+			RawJSON: `{"strategy":"full_transcript"}`,
+		}, nil
+	}
+
+	// Empty transcript segments (silent video)
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1 ORDER BY sequence_order ASC, start_time ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	// Visual keyframes exist
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
+			AddRow(uuid.New(), recID, 12.0, constants.VisualCueTypeScreenShare, "Pricing Table", "$99/mo Enterprise Plan", "Shows SaaS pricing tiers"))
+
+	var capturedUserPrompt string
+	mockLLM.StreamChatResponseFunc = func(ctx context.Context, systemPrompt string, messages []dtos.ChatMessageInput, opts dtos.ChatOptions) (<-chan dtos.StreamChunk, error) {
+		for _, m := range messages {
+			if m.Role == "user" {
+				capturedUserPrompt = m.Content
+			}
+		}
+		ch := make(chan dtos.StreamChunk, 1)
+		ch <- dtos.StreamChunk{Content: "Enterprise plan is $99/mo."}
+		close(ch)
+		return ch, nil
+	}
+
+	res, err := svc.InitiateRecordingChatStream(ctx, recID, "", dtos.RecordingChatRequest{
+		Message: "What is the pricing shown in the video?",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for range res.StreamChannel {
+	}
+
+	if !strings.Contains(capturedUserPrompt, "Pricing Table") || !strings.Contains(capturedUserPrompt, "$99/mo Enterprise Plan") {
+		t.Errorf("expected visual keyframe context in prompt, got:\n%s", capturedUserPrompt)
 	}
 }

@@ -287,6 +287,7 @@ func TestService_UploadRecording_AuthWithWorkspaceID(t *testing.T) {
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
 			false,
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),
@@ -358,15 +359,22 @@ func TestService_UploadRecording_PublisherError(t *testing.T) {
 }
 
 func TestService_CleanupExpiredRecordings(t *testing.T) {
-	svc, mock, _, _ := setupRecordingTestService(t)
+	svc, mock, storage, _ := setupRecordingTestService(t)
 	now := time.Now().Add(-2 * time.Hour)
 	recID := uuid.New()
 	audioKey := "recordings/test/audio.mp3"
+	sourceKey := "recordings/test/video.mp4"
+	kfKey := "recordings/test/keyframes/0001_1.00.jpg"
 
 	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE \(expires_at IS NOT NULL AND expires_at <= \$1\) AND "recordings"\."deleted_at" IS NULL ORDER BY expires_at ASC LIMIT \$2`).
 		WithArgs(sqlmock.AnyArg(), constants.DefaultExpiredRecordingsCleanupBatchSize).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "audio_url", "expires_at"}).
-			AddRow(recID, &audioKey, now))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "audio_url", "source_media_url", "expires_at"}).
+			AddRow(recID, &audioKey, &sourceKey, now))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "s3_image_url"}).
+			AddRow(uuid.New(), recID, kfKey))
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`DELETE FROM "recordings" WHERE id = \$1`).
@@ -380,6 +388,9 @@ func TestService_CleanupExpiredRecordings(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected 1 cleaned recording, got %d", count)
+	}
+	if len(storage.deletedKeys) != 3 {
+		t.Fatalf("expected 3 deleted storage keys (audio, source, keyframe), got %v", storage.deletedKeys)
 	}
 }
 

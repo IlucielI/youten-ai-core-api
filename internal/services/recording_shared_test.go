@@ -18,8 +18,10 @@ import (
 )
 
 type testRecordingStorage struct {
-	uploadErr  error
-	presignErr error
+	uploadErr   error
+	presignErr  error
+	deleteErr   error
+	deletedKeys []string
 }
 
 func (m *testRecordingStorage) Ping(ctx context.Context) error { return nil }
@@ -30,7 +32,8 @@ func (m *testRecordingStorage) Download(ctx context.Context, bucketName, objectN
 	return io.NopCloser(strings.NewReader("")), nil
 }
 func (m *testRecordingStorage) Delete(ctx context.Context, bucketName, objectName string) error {
-	return nil
+	m.deletedKeys = append(m.deletedKeys, objectName)
+	return m.deleteErr
 }
 func (m *testRecordingStorage) PresignGetObject(ctx context.Context, bucketName, objectName string, expiry time.Duration) (string, error) {
 	if m.presignErr != nil {

@@ -52,6 +52,7 @@ type Recording struct {
 	DurationSeconds  float64    `gorm:"not null;default:0" json:"duration_seconds"`
 	TotalTokensUsed  int        `gorm:"not null;default:0" json:"total_tokens_used"`
 	AudioURL         *string    `gorm:"type:text" json:"audio_url,omitempty"`
+	SourceMediaURL   *string    `gorm:"type:text" json:"source_media_url,omitempty"`
 	SourceType       string     `gorm:"type:varchar(50);not null;default:'UPLOAD'" json:"source_type"`
 	BotProvider      *string    `gorm:"type:varchar(50)" json:"bot_provider,omitempty"`
 	Status           string     `gorm:"type:varchar(50);not null;default:'QUEUED';index:idx_recordings_status" json:"status"`

@@ -88,6 +88,9 @@ func TestConfig_LoadDefaults(t *testing.T) {
 	if cfg.LLMModel != "gpt-4o-mini" {
 		t.Errorf("expected LLMModel 'gpt-4o-mini', got %q", cfg.LLMModel)
 	}
+	if cfg.LLMVisionModel != "gpt-4o-mini" {
+		t.Errorf("expected LLMVisionModel 'gpt-4o-mini', got %q", cfg.LLMVisionModel)
+	}
 	if cfg.LLMTimeout != 5*time.Minute {
 		t.Errorf("expected LLMTimeout 5m, got %v", cfg.LLMTimeout)
 	}
@@ -160,6 +163,9 @@ func TestConfig_CustomEnv(t *testing.T) {
 	}
 	if cfg.LLMModel != "gpt-4o" {
 		t.Errorf("expected LLMModel 'gpt-4o', got %q", cfg.LLMModel)
+	}
+	if cfg.LLMVisionModel != "gpt-4o" {
+		t.Errorf("expected LLMVisionModel fallback to 'gpt-4o', got %q", cfg.LLMVisionModel)
 	}
 	if cfg.LLMTimeout != 10*time.Minute {
 		t.Errorf("expected LLMTimeout 10m, got %v", cfg.LLMTimeout)
@@ -398,5 +404,17 @@ func TestConfig_ZoomBotEnv(t *testing.T) {
 		t.Errorf("expected ZoomAccountID 'zoom-account-789', got %q", cfg.ZoomAccountID)
 	}
 }
+
+func TestConfig_LLMVisionModel(t *testing.T) {
+	t.Setenv("LLM_MODEL", "gpt-4o-mini")
+	t.Setenv("LLM_VISION_MODEL", "gpt-4o-vision")
+
+	cfg := config.Load()
+
+	if cfg.LLMVisionModel != "gpt-4o-vision" {
+		t.Errorf("expected LLMVisionModel 'gpt-4o-vision', got %q", cfg.LLMVisionModel)
+	}
+}
+
 
 

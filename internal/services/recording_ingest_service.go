@@ -122,6 +122,7 @@ func (s *Service) UploadRecording(
 		OriginalFilename: safeFilename,
 		FileSizeBytes:    fileSizeBytes,
 		AudioURL:         &objectKey,
+		SourceMediaURL:   &objectKey,
 		SourceType:       constants.RecordingSourceTypeUpload,
 		Status:           models.RecordingStatusPending,
 		SelectedTemplate: template,
@@ -186,12 +187,8 @@ func (s *Service) CleanupExpiredRecordings(ctx context.Context, batchSize int) (
 	}
 	deletedCount := 0
 	for _, rec := range expiredList {
-		// 1. Delete media object from S3 storage
-		if rec.AudioURL != nil && *rec.AudioURL != "" && s.storage != nil {
-			if err := s.storage.Delete(ctx, s.cfg.S3BucketName, *rec.AudioURL); err != nil {
-				fmt.Printf("[WARN] failed to delete storage object %s for expired recording %s: %v\n", *rec.AudioURL, rec.ID, err)
-			}
-		}
+		// 1. Delete media and keyframe objects from S3 storage
+		s.cleanupRecordingStorageObjects(ctx, &rec)
 
 		// 2. Permanently delete recording row (cascades to transcripts, summaries, etc.)
 		if err := s.repo.HardDeleteRecording(ctx, rec.ID); err != nil {
@@ -454,6 +451,7 @@ func (s *Service) ImportRecordingFromURL(
 		OriginalFilename: safeFilename,
 		FileSizeBytes:    fileSizeBytes,
 		AudioURL:         &objectKey,
+		SourceMediaURL:   &objectKey,
 		SourceType:       constants.RecordingSourceTypeLink,
 		Status:           models.RecordingStatusPending,
 		SelectedTemplate: template,

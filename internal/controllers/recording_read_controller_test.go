@@ -549,3 +549,132 @@ func TestControllers_SearchRecordings_Success(t *testing.T) {
 		t.Errorf("expected score 0.88, got %f", resp.Data.Results[0].Score)
 	}
 }
+
+func TestControllers_GetRecordingKeyframes_InvalidUUID(t *testing.T) {
+	ctrls, _, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/not-a-uuid/keyframes", nil)
+	c.Params = gin.Params{{Key: "id", Value: "not-a-uuid"}}
+
+	ctrls.GetRecordingKeyframes(c)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request, got %d, body: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestControllers_GetRecordingKeyframes_NotFound(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/"+recID.String()+"/keyframes", nil)
+	c.Params = gin.Params{{Key: "id", Value: recID.String()}}
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	ctrls.GetRecordingKeyframes(c)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found, got %d, body: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestControllers_GetRecordingKeyframes_Forbidden(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/"+recID.String()+"/keyframes", nil)
+	c.Params = gin.Params{{Key: "id", Value: recID.String()}}
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
+			AddRow(recID, "secret-token", true))
+
+	ctrls.GetRecordingKeyframes(c)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden, got %d, body: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestControllers_GetRecordingKeyframes_Success_QueryToken(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	kfID := uuid.New()
+	token := "valid-token-123"
+	now := time.Now()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/recordings/"+recID.String()+"/keyframes?token="+token, nil)
+	c.Params = gin.Params{{Key: "id", Value: recID.String()}}
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
+			AddRow(recID, token, true))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "recording_id", "timestamp_seconds", "s3_image_url", "cue_type", "title", "sequence_order", "created_at",
+		}).AddRow(kfID, recID, 12.0, "recordings/kf.webp", "SLIDE", "Slide 1", 0, now))
+
+	ctrls.GetRecordingKeyframes(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d, body: %s", w.Code, w.Body.String())
+	}
+
+	var resp dtos.APIResponse[[]dtos.VideoKeyframeResponse]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+	if len(resp.Data) != 1 || resp.Data[0].ID != kfID {
+		t.Errorf("unexpected keyframes response: %+v", resp.Data)
+	}
+}
+
+func TestControllers_GetRecordingKeyframes_Success_HeaderToken(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	token := "header-token-xyz"
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodGet, "/v1/recordings/"+recID.String()+"/keyframes", nil)
+	req.Header.Set("x-ownership-token", token)
+	c.Request = req
+	c.Params = gin.Params{{Key: "id", Value: recID.String()}}
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
+			AddRow(recID, token, true))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}))
+
+	ctrls.GetRecordingKeyframes(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d, body: %s", w.Code, w.Body.String())
+	}
+}

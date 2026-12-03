@@ -37,6 +37,26 @@ func (c *Controllers) GetRecordingDetail(ctx *gin.Context) {
 	c.respondOK(ctx, "recording detail retrieved successfully", resp)
 }
 
+// GetRecordingKeyframes handles retrieving extracted video keyframes with presigned S3 image URLs.
+func (c *Controllers) GetRecordingKeyframes(ctx *gin.Context) {
+	idParam := ctx.Param("id")
+	recID, err := uuid.Parse(idParam)
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.Wrap(err))
+		return
+	}
+
+	token := c.extractOwnershipToken(ctx)
+
+	resp, err := c.svc.GetRecordingKeyframes(ctx.Request.Context(), recID, token)
+	if err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondOK(ctx, "recording keyframes retrieved successfully", resp)
+}
+
 // ListRecordings handles retrieving paginated and filtered recordings owned by the authenticated user.
 func (c *Controllers) ListRecordings(ctx *gin.Context) {
 

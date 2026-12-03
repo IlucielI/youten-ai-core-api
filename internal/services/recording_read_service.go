@@ -3,6 +3,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
+	"code-base-golang/internal/models"
 	"code-base-golang/internal/pkg/ctxmeta"
 	"code-base-golang/internal/repositories"
 	"code-base-golang/internal/sse"
@@ -317,14 +319,99 @@ func (s *Service) PollRecordingProgress(ctx context.Context, id uuid.UUID) (*sse
 
 // resolvePlaybackURL resolves a direct playback URL or generates a presigned S3 URL when applicable.
 func (s *Service) resolvePlaybackURL(ctx context.Context, audioURL *string) *string {
-	if audioURL == nil || *audioURL == "" || strings.HasPrefix(*audioURL, "http://") || strings.HasPrefix(*audioURL, "https://") || s.storage == nil {
-		return audioURL
+	if audioURL == nil {
+		return nil
+	}
+	resolved := s.resolveStorageURL(ctx, *audioURL)
+	return &resolved
+}
+
+// resolveStorageURL resolves a direct HTTP(S) URL or generates a presigned S3 URL for an object key.
+func (s *Service) resolveStorageURL(ctx context.Context, rawURL string) string {
+	if rawURL == "" || strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") || s.storage == nil {
+		return rawURL
 	}
 
-	presigned, err := s.storage.PresignGetObject(ctx, s.cfg.S3BucketName, *audioURL, 1*time.Hour)
+	presigned, err := s.storage.PresignGetObject(ctx, s.cfg.S3BucketName, rawURL, 1*time.Hour)
 	if err != nil {
-		return audioURL
+		return rawURL
 	}
 
-	return &presigned
+	return presigned
+}
+
+// GetRecordingKeyframes retrieves extracted video keyframes with presigned S3 image URLs,
+// enforcing the same ownership/share-token authorization as GetRecordingDetail.
+func (s *Service) GetRecordingKeyframes(ctx context.Context, id uuid.UUID, ownershipToken string) ([]dtos.VideoKeyframeResponse, error) {
+	rec, err := s.repo.FindRecordingByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, constants.ErrRecordingNotFound
+		}
+		return nil, fmt.Errorf("failed to lookup recording: %w", err)
+	}
+
+	if !s.authorizeRecordingAccess(ctx, rec, ownershipToken, dtos.RecordingAccessPolicy{AllowShareToken: true}) {
+		return nil, constants.ErrForbidden
+	}
+
+	frames, err := s.repo.ListVideoKeyframesByRecordingID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch video keyframes: %w", err)
+	}
+
+	return s.toVideoKeyframeDTOs(ctx, frames), nil
+}
+
+// GetSharedRecordingKeyframes retrieves video keyframes with presigned S3 image URLs
+// for a publicly shared recording identified by its active share token.
+func (s *Service) GetSharedRecordingKeyframes(ctx context.Context, shareToken string) ([]dtos.VideoKeyframeResponse, error) {
+	token := strings.TrimSpace(shareToken)
+	if token == "" {
+		return nil, constants.ErrNotFound
+	}
+
+	rec, err := s.repo.FindRecordingByShareToken(ctx, token)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, constants.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to retrieve shared recording: %w", err)
+	}
+
+	frames, err := s.repo.ListVideoKeyframesByRecordingID(ctx, rec.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch video keyframes: %w", err)
+	}
+
+	return s.toVideoKeyframeDTOs(ctx, frames), nil
+}
+
+func (s *Service) toVideoKeyframeDTOs(ctx context.Context, frames []models.VideoKeyframe) []dtos.VideoKeyframeResponse {
+	res := make([]dtos.VideoKeyframeResponse, len(frames))
+	for i, kf := range frames {
+		var meta map[string]interface{}
+		if len(kf.Metadata) > 0 {
+			if err := json.Unmarshal(kf.Metadata, &meta); err != nil {
+				meta = nil
+			}
+		}
+
+		res[i] = dtos.VideoKeyframeResponse{
+			ID:                 kf.ID,
+			RecordingID:        kf.RecordingID,
+			TimestampSeconds:   kf.TimestampSeconds,
+			TimestampFormatted: FormatTimestamp(kf.TimestampSeconds),
+			S3ImageURL:         s.resolveStorageURL(ctx, kf.S3ImageURL),
+			CueType:            kf.CueType,
+			Title:              kf.Title,
+			ExtractedText:      kf.ExtractedText,
+			VisualSummary:      kf.VisualSummary,
+			Metadata:           meta,
+			Confidence:         kf.Confidence,
+			SequenceOrder:      kf.SequenceOrder,
+			CreatedAt:          kf.CreatedAt,
+		}
+	}
+	return res
 }

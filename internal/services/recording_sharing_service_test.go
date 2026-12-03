@@ -176,11 +176,31 @@ func TestService_DeleteRecording_CleansUpMediaObjects(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 
+		keyframeKey := "recordings/" + recID.String() + "/keyframes/0001_1.00.jpg"
+		mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1 ORDER BY sequence_order ASC, timestamp_seconds ASC`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "s3_image_url"}).
+				AddRow(uuid.New(), recID, keyframeKey))
+
 		if err := svc.DeleteRecording(ctx, recID); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(storage.deletedKeys) != 2 {
-			t.Fatalf("expected 2 deleted keys, got %v", storage.deletedKeys)
+		expected := map[string]bool{
+			audioKey:    true,
+			sourceKey:   true,
+			keyframeKey: true,
+		}
+		if len(storage.deletedKeys) != len(expected) {
+			t.Fatalf("expected %d deleted keys, got %v", len(expected), storage.deletedKeys)
+		}
+		for _, k := range storage.deletedKeys {
+			if !expected[k] {
+				t.Fatalf("unexpected deleted key %q in %v", k, storage.deletedKeys)
+			}
+			delete(expected, k)
+		}
+		if len(expected) != 0 {
+			t.Fatalf("missing expected deleted keys: %v (got %v)", expected, storage.deletedKeys)
 		}
 	})
 

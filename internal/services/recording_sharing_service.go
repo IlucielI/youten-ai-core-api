@@ -53,7 +53,7 @@ func (s *Service) DeleteRecording(ctx context.Context, id uuid.UUID, ownershipTo
 		return fmt.Errorf("failed to soft-delete recording: %w", err)
 	}
 
-	s.cleanupRecordingMediaObjects(ctx, rec)
+	s.cleanupRecordingStorageObjects(ctx, rec)
 
 	return nil
 }

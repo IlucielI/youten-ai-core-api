@@ -304,6 +304,18 @@ func (r *Repositories) UpdateRecordingAudioURL(ctx context.Context, id uuid.UUID
 	return nil
 }
 
+// UpdateRecordingSourceMediaURL sets the source_media_url of a recording.
+func (r *Repositories) UpdateRecordingSourceMediaURL(ctx context.Context, id uuid.UUID, sourceMediaURL string) error {
+	res := r.db.WithContext(ctx).Model(&models.Recording{}).Where("id = ?", id).Update("source_media_url", sourceMediaURL)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // UpdateRecordingAnalytics stores the computed speaker and participation analytics data.
 func (r *Repositories) UpdateRecordingAnalytics(ctx context.Context, id uuid.UUID, analytics models.JSONMap) error {
 	res := r.db.WithContext(ctx).Model(&models.Recording{}).Where("id = ?", id).Update("analytics_data", analytics)

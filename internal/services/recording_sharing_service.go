@@ -14,6 +14,7 @@ import (
 
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
+	"code-base-golang/internal/models"
 	"code-base-golang/internal/pkg/ctxmeta"
 )
 
@@ -52,7 +53,57 @@ func (s *Service) DeleteRecording(ctx context.Context, id uuid.UUID, ownershipTo
 		return fmt.Errorf("failed to soft-delete recording: %w", err)
 	}
 
+	s.cleanupRecordingMediaObjects(ctx, rec)
+
 	return nil
+}
+
+// cleanupRecordingMediaObjects best-effort deletes source and audio objects from storage.
+func (s *Service) cleanupRecordingMediaObjects(ctx context.Context, rec *models.Recording) {
+	if s == nil || s.storage == nil || rec == nil {
+		return
+	}
+
+	seen := make(map[string]struct{})
+	if rec.AudioURL != nil {
+		s.deleteStorageKeyBestEffort(ctx, rec.ID, *rec.AudioURL, seen)
+	}
+	if rec.SourceMediaURL != nil {
+		s.deleteStorageKeyBestEffort(ctx, rec.ID, *rec.SourceMediaURL, seen)
+	}
+}
+
+// cleanupRecordingStorageObjects best-effort deletes media and extracted keyframe objects from storage.
+func (s *Service) cleanupRecordingStorageObjects(ctx context.Context, rec *models.Recording) {
+	s.cleanupRecordingMediaObjects(ctx, rec)
+	if s == nil || s.storage == nil || s.repo == nil || rec == nil {
+		return
+	}
+
+	keyframes, err := s.repo.ListVideoKeyframesByRecordingID(ctx, rec.ID)
+	if err != nil {
+		return
+	}
+
+	seen := make(map[string]struct{})
+	for _, kf := range keyframes {
+		s.deleteStorageKeyBestEffort(ctx, rec.ID, kf.S3ImageURL, seen)
+	}
+}
+
+func (s *Service) deleteStorageKeyBestEffort(ctx context.Context, recordingID uuid.UUID, key string, seen map[string]struct{}) {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return
+	}
+	if _, exists := seen[trimmed]; exists {
+		return
+	}
+	seen[trimmed] = struct{}{}
+
+	if err := s.storage.Delete(ctx, s.cfg.S3BucketName, trimmed); err != nil {
+		fmt.Printf("[WARN] failed to delete storage object %s for recording %s: %v\n", trimmed, recordingID, err)
+	}
 }
 
 // ClaimRecording transfers ownership of a guest recording session to the authenticated user.

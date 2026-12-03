@@ -587,7 +587,7 @@ func (s *Service) ProcessSummarization(ctx context.Context, p queue.RecordingPip
 	}
 	keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
 	if kfErr != nil && !errors.Is(kfErr, gorm.ErrRecordNotFound) {
-		log.Printf("[PIPELINE WARN] recording %s: failed to list video keyframes: %v", recording.ID.String(), kfErr)
+		return fmt.Errorf("failed to list video keyframes: %w", kfErr)
 	}
 	if len(segments) == 0 && len(keyframes) == 0 {
 		errMsg := "cannot summarize recording with empty transcript"
@@ -730,7 +730,7 @@ func (s *Service) ProcessIndexing(ctx context.Context, p queue.RecordingPipeline
 	}
 	keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
 	if kfErr != nil && !errors.Is(kfErr, gorm.ErrRecordNotFound) {
-		log.Printf("[PIPELINE WARN] recording %s: failed to list video keyframes for indexing: %v", recording.ID.String(), kfErr)
+		return fmt.Errorf("failed to list video keyframes for indexing: %w", kfErr)
 	}
 	if len(segments) == 0 && len(keyframes) == 0 {
 		errMsg := "cannot index recording with empty transcript"
@@ -1130,13 +1130,14 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 
 	p.AudioPath = *recording.AudioURL
 
-	// 2. If audio exists but neither transcripts nor visual keyframes exist
+	// 2. If audio exists but no transcripts: only skip transcription when visual stage already completed (silent video).
 	if len(segments) == 0 {
 		keyframes, kfErr := s.repo.ListVideoKeyframesByRecordingID(ctx, recording.ID)
 		if kfErr != nil && !errors.Is(kfErr, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("failed to check existing video keyframes: %w", kfErr)
 		}
-		if len(keyframes) == 0 {
+		visualCompleted := isVisualStatusCompleted(recording.AnalyticsData)
+		if len(keyframes) == 0 || !visualCompleted {
 			p.Stage = models.RecordingStatusTranscribing
 			p.Status = models.RecordingStatusQueued
 			if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusQueued, nil, nil); err != nil {
@@ -1176,6 +1177,15 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 	}
 
 	return &p, nil
+}
+
+// isVisualStatusCompleted reports whether visual extraction has already completed on this recording.
+func isVisualStatusCompleted(analytics models.JSONMap) bool {
+	if analytics == nil {
+		return false
+	}
+	status, _ := analytics["visual_status"].(string)
+	return status == models.RecordingStatusCompleted
 }
 
 // FailRecording marks recording state as FAILED with error code and description.

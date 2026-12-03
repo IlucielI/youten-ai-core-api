@@ -833,6 +833,15 @@ func TestProcessSummarization_SilentVideoFallback_UsesKeyframes(t *testing.T) {
 
 	svc.SetLLM(&llm.MockLLM{
 		GenerateStructuredFunc: func(ctx context.Context, systemPrompt, userContent string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+			if !strings.Contains(userContent, "Product Demo") {
+				return nil, errors.New("summarization prompt missing keyframe title: " + userContent)
+			}
+			if !strings.Contains(userContent, "Signup Flow") {
+				return nil, errors.New("summarization prompt missing keyframe extracted text: " + userContent)
+			}
+			if !strings.Contains(userContent, "Shows user onboarding steps") {
+				return nil, errors.New("summarization prompt missing keyframe visual summary: " + userContent)
+			}
 			return &dtos.StructuredResponse{
 				RawJSON: `{"executive_summary":"Silent product demo walkthrough"}`,
 			}, nil
@@ -891,7 +900,17 @@ func TestProcessIndexing_SilentVideoFallback_UsesKeyframes(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
 			AddRow(uuid.New(), recID, 10.0, constants.VisualCueTypeScreenShare, "Dashboard", "MRR $50k", "Revenue chart"))
 
-	svc.SetEmbedding(&embedding.MockEmbedding{})
+	var capturedTexts []string
+	svc.SetEmbedding(&embedding.MockEmbedding{
+		CreateEmbeddingsFunc: func(ctx context.Context, texts []string) ([][]float32, error) {
+			capturedTexts = append(capturedTexts, texts...)
+			res := make([][]float32, len(texts))
+			for i := range texts {
+				res[i] = make([]float32, 1536)
+			}
+			return res, nil
+		},
+	})
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`DELETE FROM "transcript_chunks" WHERE recording_id = \$1`).
@@ -901,6 +920,7 @@ func TestProcessIndexing_SilentVideoFallback_UsesKeyframes(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`INSERT INTO "transcript_chunks"`).
+		WithArgs(recID, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(uuid.New(), time.Now()))
 	mock.ExpectCommit()
 
@@ -914,6 +934,10 @@ func TestProcessIndexing_SilentVideoFallback_UsesKeyframes(t *testing.T) {
 
 	if err := svc.ProcessIndexing(context.Background(), queue.RecordingPipelinePayload{RecordingID: recID}); err != nil {
 		t.Fatalf("expected silent video indexing to succeed, got: %v", err)
+	}
+	joined := strings.Join(capturedTexts, "\n")
+	if !strings.Contains(joined, "MRR $50k") || !strings.Contains(joined, "Revenue chart") {
+		t.Errorf("expected keyframe content in indexed chunks, got: %v", capturedTexts)
 	}
 }
 
@@ -944,6 +968,7 @@ func TestProcessChapterization_SilentVideoFallback_UsesKeyframes(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`INSERT INTO "chapters"`).
+		WithArgs(recID, "Chapter 1: Intro Slide", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
 	mock.ExpectCommit()
 
@@ -984,6 +1009,7 @@ func TestResumeRecordingPipeline_SilentVideo_WithKeyframes_SkipsTranscribe(t *te
 		SourceMediaURL:   &sourceURL,
 		SelectedTemplate: constants.TemplateKeyGeneral,
 		OutputLanguage:   "en",
+		AnalyticsData:    models.JSONMap{"visual_status": models.RecordingStatusCompleted},
 	}
 
 	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).

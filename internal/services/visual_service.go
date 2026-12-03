@@ -937,13 +937,17 @@ func (s *Service) chapterizeFromKeyframes(ctx context.Context, recordingID uuid.
 	}
 
 	if len(chapters) > 0 {
-		_ = s.repo.DeleteChaptersByRecordingID(ctx, recordingID)
+		if err := s.repo.DeleteChaptersByRecordingID(ctx, recordingID); err != nil {
+			return fmt.Errorf("failed to delete existing chapters: %w", err)
+		}
 		if err := s.repo.SaveChapters(ctx, chapters); err != nil {
 			return fmt.Errorf("failed to save visual chapters: %w", err)
 		}
 	}
 	if len(highlights) > 0 {
-		_ = s.repo.DeleteHighlightsByRecordingID(ctx, recordingID)
+		if err := s.repo.DeleteHighlightsByRecordingID(ctx, recordingID); err != nil {
+			return fmt.Errorf("failed to delete existing highlights: %w", err)
+		}
 		if err := s.repo.SaveHighlights(ctx, highlights); err != nil {
 			return fmt.Errorf("failed to save visual highlights: %w", err)
 		}

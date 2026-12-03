@@ -927,11 +927,23 @@ func TestProcessVisualExtraction_PreExtractedKeyframes_And_BoundedParallel(t *te
 	}
 
 	var visionCalls int
+	var activeCalls int
+	var maxActiveCalls int
 	var visionMu sync.Mutex
 	svc.SetVisionAnalyzer(&mockVisionAnalyzer{
 		analyzeFn: func(ctx context.Context, imgBytes []byte, mimeType string, prompt string) (*dtos.KeyframeAnalysisResult, error) {
 			visionMu.Lock()
 			visionCalls++
+			activeCalls++
+			if activeCalls > maxActiveCalls {
+				maxActiveCalls = activeCalls
+			}
+			visionMu.Unlock()
+
+			time.Sleep(15 * time.Millisecond)
+
+			visionMu.Lock()
+			activeCalls--
 			visionMu.Unlock()
 			return &dtos.KeyframeAnalysisResult{
 				CueType:       constants.VisualCueTypeSlide,
@@ -978,6 +990,10 @@ func TestProcessVisualExtraction_PreExtractedKeyframes_And_BoundedParallel(t *te
 	}
 	if visionCalls != len(kfKeys) {
 		t.Errorf("expected %d vision calls, got %d", len(kfKeys), visionCalls)
+	}
+	const expectedMaxConcurrency = 5
+	if maxActiveCalls < 2 || maxActiveCalls > expectedMaxConcurrency {
+		t.Errorf("expected bounded concurrent vision calls in [2, %d], got %d", expectedMaxConcurrency, maxActiveCalls)
 	}
 	if rec.AnalyticsData["keyframes_count"] != len(kfKeys) {
 		t.Errorf("expected keyframes_count %d, got %v", len(kfKeys), rec.AnalyticsData["keyframes_count"])

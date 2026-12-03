@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"code-base-golang/internal/adapters/video"
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/pkg/ssrf"
 	"code-base-golang/internal/services"
@@ -69,16 +70,19 @@ type Config struct {
 	MetadataTimeout   time.Duration
 	DownloadTimeout   time.Duration
 	AudioExtractor    services.AudioExtractor
+	VisualExtractor   services.VisualExtractor
+	DisableVisual     bool
 }
 
-// Extractor implements services.MediaLinkExtractor for Google Drive files.
+// Extractor implements services.MediaLinkExtractor and services.VideoMediaLinkExtractor for Google Drive files.
 type Extractor struct {
-	cfg            Config
-	baseURL        string
-	isTest         bool
-	semaphore      chan struct{}
-	audioExtractor services.AudioExtractor
-	client         *http.Client
+	cfg             Config
+	baseURL         string
+	isTest          bool
+	semaphore       chan struct{}
+	audioExtractor  services.AudioExtractor
+	visualExtractor services.VisualExtractor
+	client          *http.Client
 }
 
 // NewExtractor initializes a Google Drive media link extractor with defaults.
@@ -137,13 +141,16 @@ func newExtractorInternal(baseURL string, isTest bool, c Config) *Extractor {
 		},
 	}
 
+	visualExt := resolveVisualExtractor(c.DisableVisual, c.VisualExtractor)
+
 	return &Extractor{
-		cfg:            c,
-		baseURL:        baseURL,
-		isTest:         isTest,
-		semaphore:      make(chan struct{}, c.MaxConcurrency),
-		audioExtractor: c.AudioExtractor,
-		client:         client,
+		cfg:             c,
+		baseURL:         baseURL,
+		isTest:          isTest,
+		semaphore:       make(chan struct{}, c.MaxConcurrency),
+		audioExtractor:  c.AudioExtractor,
+		visualExtractor: visualExt,
+		client:          client,
 	}
 }
 
@@ -264,6 +271,27 @@ func (e *Extractor) FetchMetadata(ctx context.Context, rawURL string) (*dtos.Med
 	}, nil
 }
 
+type downloadedDriveFile struct {
+	file        *os.File
+	path        string
+	filename    string
+	contentType string
+	written     int64
+	isVideo     bool
+}
+
+func (d *downloadedDriveFile) cleanup() {
+	if d == nil {
+		return
+	}
+	if d.file != nil {
+		_ = d.file.Close()
+	}
+	if d.path != "" {
+		_ = os.Remove(d.path)
+	}
+}
+
 // ExtractAudio securely downloads the Google Drive media file, handles virus scan
 // confirmation redirects, converts video to mono audio when required, and returns
 // a resource-managed ExtractedAudio stream.
@@ -273,56 +301,185 @@ func (e *Extractor) ExtractAudio(ctx context.Context, rawURL string) (*dtos.Extr
 		return nil, err
 	}
 
-	// Bounded concurrency acquisition
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := e.acquireSemaphore(ctx); err != nil {
+		return nil, err
 	}
+	defer func() { <-e.semaphore }()
 
-	timeout := e.cfg.DownloadTimeout
-	if dl, ok := ctx.Deadline(); ok {
-		remaining := time.Until(dl)
-		if remaining < timeout {
-			timeout = remaining
-		}
-	}
-	dlCtx, cancel := context.WithTimeout(ctx, timeout)
+	dlCtx, cancel := e.withDownloadDeadline(ctx)
 	defer cancel()
 
-	downloadURL := fmt.Sprintf("%s/uc?export=download&id=%s", e.baseURL, id)
-	resp, err := e.executeDownloadRequest(dlCtx, downloadURL)
+	dl, err := e.downloadMediaToTempFile(dlCtx, id)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+
+	keepTempFile := false
+	defer func() {
+		if !keepTempFile {
+			dl.cleanup()
+		}
+	}()
+
+	if dl.isVideo {
+		return e.convertVideoToAudio(dlCtx, dl)
+	}
+
+	keepTempFile = true
+	return dl.toExtractedAudio(), nil
+}
+
+// ExtractMedia securely downloads the Google Drive media file, extracts mono audio
+// and local JPEG keyframes when the file is a video, and immediately deletes the
+// temporary downloaded video file. Gracefully degrades to audio-only if FFmpeg or
+// visual extraction is unavailable.
+func (e *Extractor) ExtractMedia(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error) {
+	id, err := e.ExtractID(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := e.acquireSemaphore(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { <-e.semaphore }()
+
+	dlCtx, cancel := e.withDownloadDeadline(ctx)
+	defer cancel()
+
+	dl, err := e.downloadMediaToTempFile(dlCtx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	keepTempFile := false
+	defer func() {
+		if !keepTempFile {
+			dl.cleanup()
+		}
+	}()
+
+	if !dl.isVideo {
+		keepTempFile = true
+		return &dtos.ExtractedMedia{
+			Audio: dl.toExtractedAudio(),
+		}, nil
+	}
+
+	extractedAudio, err := e.convertVideoToAudio(dlCtx, dl)
+	if err != nil {
+		return nil, err
+	}
+
+	keyframes := e.extractKeyframesFromTempFile(dlCtx, dl, opts)
+	return &dtos.ExtractedMedia{
+		Audio:     extractedAudio,
+		Keyframes: keyframes,
+	}, nil
+}
+
+func (e *Extractor) acquireSemaphore(ctx context.Context) error {
+	select {
+	case e.semaphore <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Extractor) withDownloadDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	timeout := e.cfg.DownloadTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(dl); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (e *Extractor) convertVideoToAudio(ctx context.Context, dl *downloadedDriveFile) (*dtos.ExtractedAudio, error) {
+	if e.audioExtractor == nil {
+		return nil, errors.New("video file detected but audio extractor is not configured")
+	}
+	convResult, err := e.audioExtractor.ExtractMonoAudio(ctx, dl.file, dl.filename)
+	if err != nil {
+		return nil, fmt.Errorf("audio conversion failed: %w", err)
+	}
+
+	baseTitle := strings.TrimSuffix(dl.filename, filepath.Ext(dl.filename))
+	return &dtos.ExtractedAudio{
+		Stream:          convResult.Reader,
+		SizeBytes:       convResult.SizeBytes,
+		DurationSeconds: convResult.DurationSeconds,
+		ContentType:     "audio/mpeg",
+		Filename:        baseTitle + ".mp3",
+		Title:           baseTitle,
+	}, nil
+}
+
+func (e *Extractor) extractKeyframesFromTempFile(ctx context.Context, dl *downloadedDriveFile, opts dtos.KeyframeExtractionOptions) []dtos.ExtractedKeyframe {
+	if e.visualExtractor == nil || dl == nil || dl.file == nil {
+		return nil
+	}
+	if _, err := dl.file.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	keyframes, err := e.visualExtractor.ExtractKeyframes(ctx, dl.file, dl.filename, opts)
+	if err != nil {
+		return nil
+	}
+	return keyframes
+}
+
+func (d *downloadedDriveFile) toExtractedAudio() *dtos.ExtractedAudio {
+	audioStream := &tempFileReadCloser{
+		File: d.file,
+		path: d.path,
+	}
+	return &dtos.ExtractedAudio{
+		Stream:          audioStream,
+		SizeBytes:       d.written,
+		DurationSeconds: 0,
+		ContentType:     d.contentType,
+		Filename:        d.filename,
+		Title:           strings.TrimSuffix(d.filename, filepath.Ext(d.filename)),
+	}
+}
+
+func (e *Extractor) downloadMediaToTempFile(ctx context.Context, id string) (*downloadedDriveFile, error) {
+	downloadURL := fmt.Sprintf("%s/uc?export=download&id=%s", e.baseURL, id)
+	resp, err := e.executeDownloadRequest(ctx, downloadURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+	}()
 
 	if isAccessDeniedResponse(resp) {
 		return nil, services.ErrMediaAccessDenied
 	}
 
-	// Check if Google Drive returned a virus scan confirmation page for large files
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(contentType, "text/html") {
 		confirmedURL, confirmErr := e.handleConfirmToken(resp, id)
 		if confirmErr != nil {
 			return nil, confirmErr
 		}
+		_ = resp.Body.Close()
 
-		resp.Body.Close()
-		resp, err = e.executeDownloadRequest(dlCtx, confirmedURL)
+		resp, err = e.executeDownloadRequest(ctx, confirmedURL)
 		if err != nil {
 			return nil, err
 		}
 		if isAccessDeniedResponse(resp) {
-			resp.Body.Close()
 			return nil, services.ErrMediaAccessDenied
 		}
 		contentType = strings.ToLower(resp.Header.Get("Content-Type"))
 		if strings.Contains(contentType, "text/html") {
 			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-			resp.Body.Close()
 			if containsAccessDeniedKeywords(string(bodyBytes)) {
 				return nil, services.ErrMediaAccessDenied
 			}
@@ -335,82 +492,46 @@ func (e *Extractor) ExtractAudio(ctx context.Context, rawURL string) (*dtos.Extr
 		filename = fmt.Sprintf("%s.mp3", id)
 	}
 
-	// Stream safely to bounded temporary file
 	tempFile, err := os.CreateTemp("", "gdrive-download-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to allocate temporary download file: %w", err)
 	}
 	tempFilePath := tempFile.Name()
 
-	cleanup := func() {
-		_ = tempFile.Close()
-		_ = os.Remove(tempFilePath)
+	dl := &downloadedDriveFile{
+		file:        tempFile,
+		path:        tempFilePath,
+		filename:    filename,
+		contentType: contentType,
 	}
 
-	maxAudioSize := services.GetMaxAudioSizeBytes(dlCtx, e.cfg.MaxAudioSizeBytes)
+	maxAudioSize := services.GetMaxAudioSizeBytes(ctx, e.cfg.MaxAudioSizeBytes)
 	limitedReader := io.LimitReader(resp.Body, maxAudioSize+1)
 	written, copyErr := io.Copy(tempFile, limitedReader)
 	if copyErr != nil {
-		cleanup()
+		dl.cleanup()
 		return nil, fmt.Errorf("failed during streaming download: %w", copyErr)
 	}
-
 	if written > maxAudioSize {
-		cleanup()
+		dl.cleanup()
 		return nil, fmt.Errorf("downloaded file exceeds maximum allowed size of %d bytes", maxAudioSize)
 	}
-
 	if written == 0 {
-		cleanup()
+		dl.cleanup()
 		return nil, errors.New("downloaded file is empty")
 	}
 
-	// Rewind temporary file for inspection and processing
 	if _, err := tempFile.Seek(0, io.SeekStart); err != nil {
-		cleanup()
+		dl.cleanup()
 		return nil, fmt.Errorf("failed to seek temp file: %w", err)
 	}
 
-	// If the file is video, extract audio via audioExtractor
 	ext := strings.ToLower(filepath.Ext(filename))
-	isVideo := strings.HasPrefix(contentType, "video/") ||
+	dl.written = written
+	dl.isVideo = strings.HasPrefix(contentType, "video/") ||
 		ext == ".mp4" || ext == ".mov" || ext == ".mkv" || ext == ".webm" || ext == ".avi"
 
-	if isVideo {
-		if e.audioExtractor == nil {
-			cleanup()
-			return nil, errors.New("video file detected but audio extractor is not configured")
-		}
-		convResult, convErr := e.audioExtractor.ExtractMonoAudio(dlCtx, tempFile, filename)
-		cleanup() // clean original download temp file
-		if convErr != nil {
-			return nil, fmt.Errorf("audio conversion failed: %w", convErr)
-		}
-
-		return &dtos.ExtractedAudio{
-			Stream:          convResult.Reader,
-			SizeBytes:       convResult.SizeBytes,
-			DurationSeconds: convResult.DurationSeconds,
-			ContentType:     "audio/mpeg",
-			Filename:        strings.TrimSuffix(filename, filepath.Ext(filename)) + ".mp3",
-			Title:           strings.TrimSuffix(filename, filepath.Ext(filename)),
-		}, nil
-	}
-
-	// Already audio or audio extractor bypassed
-	audioStream := &tempFileReadCloser{
-		File: tempFile,
-		path: tempFilePath,
-	}
-
-	return &dtos.ExtractedAudio{
-		Stream:          audioStream,
-		SizeBytes:       written,
-		DurationSeconds: 0,
-		ContentType:     contentType,
-		Filename:        filename,
-		Title:           strings.TrimSuffix(filename, filepath.Ext(filename)),
-	}, nil
+	return dl, nil
 }
 
 func (e *Extractor) executeDownloadRequest(ctx context.Context, targetURL string) (*http.Response, error) {
@@ -628,3 +749,20 @@ func (t *tempFileReadCloser) Close() error {
 	}
 	return removeErr
 }
+
+func resolveVisualExtractor(disable bool, custom services.VisualExtractor) services.VisualExtractor {
+	if disable {
+		return nil
+	}
+	if custom != nil {
+		return custom
+	}
+	if ffVisual := video.NewFFmpegVisualExtractor(); ffVisual.IsAvailable() {
+		return ffVisual
+	}
+	return nil
+}
+
+// Ensure Extractor satisfies services.MediaLinkExtractor and services.VideoMediaLinkExtractor.
+var _ services.MediaLinkExtractor = (*Extractor)(nil)
+var _ services.VideoMediaLinkExtractor = (*Extractor)(nil)

@@ -42,3 +42,18 @@ func (e *ExtractedAudio) Close() error {
 	}
 	return e.Stream.Close()
 }
+
+// ExtractedMedia wraps both the extracted audio stream and any locally extracted video keyframes
+// from a temporary media download. Callers assume resource ownership of Audio and MUST call Close().
+type ExtractedMedia struct {
+	Audio     *ExtractedAudio     `json:"audio"`
+	Keyframes []ExtractedKeyframe `json:"keyframes,omitempty"`
+}
+
+// Close implements io.Closer by releasing underlying audio stream resources.
+func (e *ExtractedMedia) Close() error {
+	if e == nil || e.Audio == nil {
+		return nil
+	}
+	return e.Audio.Close()
+}

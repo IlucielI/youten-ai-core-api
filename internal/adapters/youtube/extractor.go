@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"code-base-golang/internal/adapters/audio"
+	"code-base-golang/internal/adapters/video"
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/pkg/ssrf"
 	"code-base-golang/internal/services"
@@ -44,6 +46,8 @@ const (
 	DefaultMaxBufferBytes = 1024 * 1024
 	// DefaultMaxConcurrency limits simultaneous yt-dlp subprocesses to prevent memory exhaustion.
 	DefaultMaxConcurrency = 5
+	// VideoFormatSelector720p selects <=720p video with audio, falling back to muxed <=720p or audio-only.
+	VideoFormatSelector720p = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b[height<=720]/ba[ext=m4a]/ba[ext=webm]/ba"
 )
 
 // AllowedDomains is the authoritative list of official YouTube hostnames.
@@ -71,6 +75,9 @@ type Config struct {
 	MetadataTimeout   time.Duration
 	DownloadTimeout   time.Duration
 	ProxyURL          string
+	AudioExtractor    services.AudioExtractor
+	VisualExtractor   services.VisualExtractor
+	DisableVisual     bool
 }
 
 // Extractor implements services.YouTubeExtractor using the yt-dlp system CLI.
@@ -83,6 +90,8 @@ type Extractor struct {
 	downloadTimeout   time.Duration
 	proxyURL          string
 	sem               chan struct{}
+	audioExtractor    services.AudioExtractor
+	visualExtractor   services.VisualExtractor
 }
 
 // NewExtractor creates a YouTube extractor resolving yt-dlp from trusted system locations.
@@ -137,6 +146,9 @@ func NewExtractorWithConfig(cfg Config) (*Extractor, error) {
 		dlTimeout = DefaultDownloadTimeout
 	}
 
+	audioExt := resolveAudioExtractor(cfg.AudioExtractor)
+	visualExt := resolveVisualExtractor(cfg.DisableVisual, cfg.VisualExtractor)
+
 	return &Extractor{
 		binaryPath:        binaryPath,
 		tempDir:           tDir,
@@ -146,6 +158,8 @@ func NewExtractorWithConfig(cfg Config) (*Extractor, error) {
 		downloadTimeout:   dlTimeout,
 		proxyURL:          strings.TrimSpace(cfg.ProxyURL),
 		sem:               make(chan struct{}, maxConc),
+		audioExtractor:    audioExt,
+		visualExtractor:   visualExt,
 	}, nil
 }
 
@@ -734,6 +748,229 @@ func resolveYtDlpBinary() (string, error) {
 	return "", ErrYtDlpNotFound
 }
 
-// Ensure Extractor satisfies services.YouTubeExtractor and services.MediaLinkExtractor at compile time.
+// ExtractMedia downloads a temporary <=720p video stream via yt-dlp, extracts both
+// audio and local JPEG keyframes, and immediately deletes the temporary video file.
+// If video download or FFmpeg visual extraction is unavailable, it gracefully degrades to audio-only.
+func (e *Extractor) ExtractMedia(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error) {
+	normURL, err := NormalizeURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
+	videoID, err := ExtractVideoID(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
+	if e.visualExtractor == nil {
+		audioOnly, err := e.ExtractAudio(ctx, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		return &dtos.ExtractedMedia{Audio: audioOnly}, nil
+	}
+
+	execCtx, cancel := e.withDownloadDeadline(ctx)
+	defer cancel()
+
+	videoDir, err := os.MkdirTemp(e.tempDir, "yt_video_*")
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to allocate video workspace: %v", services.ErrExtractionFailed, err)
+	}
+	defer func() {
+		_ = os.RemoveAll(videoDir)
+	}()
+
+	maxSize := services.GetMaxAudioSizeBytes(execCtx, e.maxAudioSizeBytes)
+	outputTemplate := filepath.Join(videoDir, "video.%(ext)s")
+	args := []string{
+		"-f", VideoFormatSelector720p,
+		"--no-playlist",
+		"--no-warnings",
+		"--max-filesize", fmt.Sprintf("%d", maxSize),
+		"--socket-timeout", "30",
+		"--write-info-json",
+		"-o", outputTemplate,
+	}
+	if e.proxyURL != "" {
+		args = append(args, "--proxy", e.proxyURL)
+	}
+	args = append(args, normURL)
+
+	if _, err := e.runCommand(execCtx, false, args); err != nil {
+		if execCtx.Err() != nil {
+			return nil, execCtx.Err()
+		}
+		return e.fallbackToAudioOnly(ctx, rawURL)
+	}
+
+	mediaPath, err := findDownloadedVideoFile(videoDir)
+	if err != nil {
+		return e.fallbackToAudioOnly(ctx, rawURL)
+	}
+
+	fi, err := os.Lstat(mediaPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
+		return e.fallbackToAudioOnly(ctx, rawURL)
+	}
+	if fi.Size() > maxSize {
+		return e.fallbackToAudioOnly(ctx, rawURL)
+	}
+
+	meta := parseYouTubeInfoJSON(filepath.Join(videoDir, "video.info.json"), videoID)
+	keyframes := e.extractKeyframesFromFile(execCtx, mediaPath, opts)
+
+	extractedAudio, err := e.extractAudioFromLocalVideo(execCtx, mediaPath, videoID, meta)
+	if err != nil {
+		audioOnly, audioErr := e.ExtractAudio(ctx, rawURL)
+		if audioErr != nil {
+			return nil, audioErr
+		}
+		return &dtos.ExtractedMedia{
+			Audio:     audioOnly,
+			Keyframes: keyframes,
+		}, nil
+	}
+
+	return &dtos.ExtractedMedia{
+		Audio:     extractedAudio,
+		Keyframes: keyframes,
+	}, nil
+}
+
+func (e *Extractor) withDownloadDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= e.downloadTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, e.downloadTimeout)
+}
+
+func (e *Extractor) fallbackToAudioOnly(ctx context.Context, rawURL string) (*dtos.ExtractedMedia, error) {
+	audioOnly, err := e.ExtractAudio(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return &dtos.ExtractedMedia{Audio: audioOnly}, nil
+}
+
+func (e *Extractor) extractKeyframesFromFile(ctx context.Context, mediaPath string, opts dtos.KeyframeExtractionOptions) []dtos.ExtractedKeyframe {
+	if e.visualExtractor == nil {
+		return nil
+	}
+	f, err := os.Open(mediaPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	keyframes, err := e.visualExtractor.ExtractKeyframes(ctx, f, filepath.Base(mediaPath), opts)
+	if err != nil {
+		return nil
+	}
+	return keyframes
+}
+
+func (e *Extractor) extractAudioFromLocalVideo(ctx context.Context, mediaPath, videoID string, meta *dtos.MediaMetadata) (*dtos.ExtractedAudio, error) {
+	if e.audioExtractor == nil {
+		return nil, errors.New("audio extractor not configured")
+	}
+	f, err := os.Open(mediaPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	convResult, err := e.audioExtractor.ExtractMonoAudio(ctx, f, filepath.Base(mediaPath))
+	if err != nil {
+		return nil, err
+	}
+
+	duration := meta.Duration
+	if duration <= 0 {
+		duration = convResult.DurationSeconds
+	}
+
+	ext := strings.TrimSpace(convResult.Format)
+	if ext == "" {
+		ext = "mp3"
+	}
+
+	return &dtos.ExtractedAudio{
+		Stream:          convResult.Reader,
+		SizeBytes:       convResult.SizeBytes,
+		DurationSeconds: duration,
+		ContentType:     "audio/mpeg",
+		Filename:        fmt.Sprintf("youtube_%s.%s", videoID, ext),
+		Title:           meta.Title,
+	}, nil
+}
+
+func parseYouTubeInfoJSON(infoPath, videoID string) *dtos.MediaMetadata {
+	meta := &dtos.MediaMetadata{
+		ID:    videoID,
+		Title: fmt.Sprintf("YouTube Video (%s)", videoID),
+	}
+	infoFile, err := os.Open(infoPath)
+	if err != nil {
+		return meta
+	}
+	defer infoFile.Close()
+
+	var raw ytDlpMetadata
+	if err := json.NewDecoder(infoFile).Decode(&raw); err != nil {
+		return meta
+	}
+	if raw.Title != "" {
+		meta.Title = raw.Title
+	}
+	meta.Duration = raw.Duration
+	meta.Author = raw.Channel
+	if meta.Author == "" {
+		meta.Author = raw.Uploader
+	}
+	meta.Thumbnail = raw.Thumbnail
+	return meta
+}
+
+func findDownloadedVideoFile(videoDir string) (string, error) {
+	candidates := []string{
+		".mp4", ".mkv", ".webm", ".mov", ".avi",
+		".m4a", ".mp3", ".opus", ".ogg", ".aac", ".wav",
+	}
+	for _, ext := range candidates {
+		p := filepath.Join(videoDir, "video"+ext)
+		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%w: downloaded video file not found on disk", services.ErrExtractionFailed)
+}
+
+func resolveAudioExtractor(custom services.AudioExtractor) services.AudioExtractor {
+	if custom != nil {
+		return custom
+	}
+	if ffAudio := audio.NewFFmpeg(); ffAudio.IsAvailable() {
+		return ffAudio
+	}
+	return nil
+}
+
+func resolveVisualExtractor(disable bool, custom services.VisualExtractor) services.VisualExtractor {
+	if disable {
+		return nil
+	}
+	if custom != nil {
+		return custom
+	}
+	if ffVisual := video.NewFFmpegVisualExtractor(); ffVisual.IsAvailable() {
+		return ffVisual
+	}
+	return nil
+}
+
+// Ensure Extractor satisfies services.YouTubeExtractor, services.MediaLinkExtractor,
+// and services.VideoMediaLinkExtractor at compile time.
 var _ services.YouTubeExtractor = (*Extractor)(nil)
 var _ services.MediaLinkExtractor = (*Extractor)(nil)
+var _ services.VideoMediaLinkExtractor = (*Extractor)(nil)

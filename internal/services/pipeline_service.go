@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -1781,9 +1782,9 @@ func (s *Service) diarizeAndCorrectSegmentsWithLLM(ctx context.Context, segments
 			"Keluarkan JSON array objek dengan keys 'index', 'speaker', 'speaker_name', dan 'text'."
 	}
 
-	chunkSize := 25
+	maxSegmentsPerChunk := 25
 	if len(segments) > 100 {
-		chunkSize = 60
+		maxSegmentsPerChunk = 60
 	}
 
 	totalDuration := 0.0
@@ -1791,45 +1792,8 @@ func (s *Service) diarizeAndCorrectSegmentsWithLLM(ctx context.Context, segments
 		totalDuration = segments[len(segments)-1].End
 	}
 
-	// Pass 2: Partition segments into jobs with sliding acoustic/preceding context
-	var jobs []diarizeChunkJob
-	jobIdx := 0
-	for i := 0; i < len(segments); i += chunkSize {
-		end := i + chunkSize
-		if end > len(segments) {
-			end = len(segments)
-		}
-
-		startTime := segments[i].Start
-		endTime := segments[end-1].End
-		acousticSlice := sttalign.SliceAcousticReferenceByTime(diarizedList, rawRef, startTime, endTime, totalDuration, 12.0)
-
-		var ctxSb strings.Builder
-		count := 0
-		for idx := i - 1; idx >= 0 && count < 3; idx-- {
-			if strings.TrimSpace(segments[idx].Text) != "" {
-				spk := segments[idx].SpeakerLabel
-				if spk == "" {
-					spk = constants.DefaultSpeakerLabel
-				}
-				name := segments[idx].SpeakerName
-				if name == "" {
-					name = spk
-				}
-				ctxSb.WriteString(fmt.Sprintf("- Segmen %d [%s / %s]: %s\n", idx, spk, name, segments[idx].Text))
-				count++
-			}
-		}
-
-		jobs = append(jobs, diarizeChunkJob{
-			chunkIdx:        jobIdx,
-			startIdx:        i,
-			endIdx:          end,
-			previousContext: ctxSb.String(),
-			acousticSlice:   acousticSlice,
-		})
-		jobIdx++
-	}
+	diarizeTextBudget := s.resolveDiarizeChunkTextBudget(ctx)
+	jobs := buildDiarizeChunkJobs(segments, diarizedList, rawRef, totalDuration, maxSegmentsPerChunk, diarizeTextBudget)
 
 	if len(jobs) == 0 {
 		return segments
@@ -1920,6 +1884,82 @@ func (s *Service) diarizeAndCorrectSegmentsWithLLM(ctx context.Context, segments
 		segments[i] = roleConsistent[i]
 	}
 	return segments
+}
+
+func buildDiarizeChunkJobs(
+	segments []dtos.SegmentResult,
+	diarizedList []dtos.SegmentResult,
+	rawRef string,
+	totalDuration float64,
+	maxSegmentsPerChunk int,
+	maxRunesPerChunk int,
+) []diarizeChunkJob {
+	if len(segments) == 0 {
+		return nil
+	}
+	if maxSegmentsPerChunk <= 0 {
+		maxSegmentsPerChunk = 25
+	}
+	if maxRunesPerChunk <= 0 {
+		maxRunesPerChunk = diarizeDefaultMaxTextRunes
+	}
+
+	var jobs []diarizeChunkJob
+	jobIdx := 0
+	for i := 0; i < len(segments); {
+		end := nextDiarizeChunkEnd(segments, i, maxSegmentsPerChunk, maxRunesPerChunk)
+		acousticSlice := sttalign.SliceAcousticReferenceByTime(
+			diarizedList, rawRef, segments[i].Start, segments[end-1].End, totalDuration, 12.0,
+		)
+		jobs = append(jobs, diarizeChunkJob{
+			chunkIdx:        jobIdx,
+			startIdx:        i,
+			endIdx:          end,
+			previousContext: buildDiarizePreviousContext(segments, i),
+			acousticSlice:   acousticSlice,
+		})
+		jobIdx++
+		i = end
+	}
+	return jobs
+}
+
+func nextDiarizeChunkEnd(segments []dtos.SegmentResult, start int, maxSegments int, maxRunes int) int {
+	end := start
+	runesUsed := 0
+	for end < len(segments) && (end-start) < maxSegments {
+		segRunes := utf8.RuneCountInString(segments[end].Text) + 40
+		if end > start && runesUsed+segRunes > maxRunes {
+			break
+		}
+		runesUsed += segRunes
+		end++
+	}
+	if end == start {
+		return start + 1
+	}
+	return end
+}
+
+func buildDiarizePreviousContext(segments []dtos.SegmentResult, startIdx int) string {
+	var ctxSb strings.Builder
+	count := 0
+	for idx := startIdx - 1; idx >= 0 && count < 3; idx-- {
+		if strings.TrimSpace(segments[idx].Text) == "" {
+			continue
+		}
+		spk := segments[idx].SpeakerLabel
+		if spk == "" {
+			spk = constants.DefaultSpeakerLabel
+		}
+		name := segments[idx].SpeakerName
+		if name == "" {
+			name = spk
+		}
+		ctxSb.WriteString(fmt.Sprintf("- Segmen %d [%s / %s]: %s\n", idx, spk, name, segments[idx].Text))
+		count++
+	}
+	return ctxSb.String()
 }
 
 func (s *Service) processDiarizationChunk(

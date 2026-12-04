@@ -131,6 +131,16 @@ func main() {
 	// Initialize AI & Media provider adapters
 	sttAdapter := stt.NewOmniRoute(cfg)
 	llmAdapter := llm.NewOmniRoute(cfg).WithVisionModel(cfg.LLMVisionModel)
+	go func() {
+		detectCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if limits, err := llmAdapter.DetectModelLimits(detectCtx); err != nil {
+			log.Printf("[LLM BOOT WARN] model limits detection failed for model=%s (using safe defaults until lazy refresh): %v", cfg.LLMModel, err)
+		} else {
+			log.Printf("[LLM BOOT] detected model=%s context_length=%d max_input_tokens=%d max_output_tokens=%d",
+				limits.Model, limits.ContextLength, limits.MaxInputTokens, limits.MaxOutputTokens)
+		}
+	}()
 	embeddingAdapter := embedding.NewOmniRoute(cfg)
 
 	var audioExtractor services.AudioExtractor = audio.NewFFmpeg()

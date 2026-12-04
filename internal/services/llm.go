@@ -17,3 +17,9 @@ type LLMProvider interface {
 	// StreamChatResponse streams tokens via a channel for typewriter effect (SSE).
 	StreamChatResponse(ctx context.Context, systemPrompt string, messages []dtos.ChatMessageInput, opts dtos.ChatOptions) (<-chan dtos.StreamChunk, error)
 }
+
+// ModelLimitsProvider is an optional capability interface for LLM providers that can
+// report detected context/token limits for the configured model.
+type ModelLimitsProvider interface {
+	GetModelLimits(ctx context.Context) dtos.ModelLimits
+}

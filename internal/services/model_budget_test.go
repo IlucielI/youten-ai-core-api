@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
@@ -105,6 +106,36 @@ func TestBuildDiarizeChunkJobs_RespectsRuneBudgetAndSegmentCap(t *testing.T) {
 	for i, j := range jobs {
 		if j.endIdx <= j.startIdx {
 			t.Errorf("job %d has invalid range [%d:%d]", i, j.startIdx, j.endIdx)
+		}
+		if j.endIdx-j.startIdx > 25 {
+			t.Errorf("job %d exceeded maxSegmentsPerChunk 25: got %d", i, j.endIdx-j.startIdx)
+		}
+		runes := 0
+		for idx := j.startIdx; idx < j.endIdx; idx++ {
+			runes += utf8.RuneCountInString(longSegments[idx].Text) + 40
+		}
+		if runes > 3500 {
+			t.Errorf("job %d exceeded maxRunesPerChunk 3500: got %d", i, runes)
+		}
+	}
+
+	// Short segments exceeding maxSegmentsPerChunk=10 must split by segment cap
+	var shortSegments []dtos.SegmentResult
+	for i := 0; i < 25; i++ {
+		shortSegments = append(shortSegments, dtos.SegmentResult{
+			ID:    i,
+			Start: float64(i),
+			End:   float64(i + 1),
+			Text:  fmt.Sprintf("Short %d", i),
+		})
+	}
+	capJobs := buildDiarizeChunkJobs(shortSegments, nil, "", 25.0, 10, 20000)
+	if len(capJobs) != 3 {
+		t.Fatalf("expected 3 segment-capped jobs (10+10+5), got %d", len(capJobs))
+	}
+	for i, j := range capJobs {
+		if j.endIdx-j.startIdx > 10 {
+			t.Errorf("capJob %d exceeded maxSegmentsPerChunk 10: got %d", i, j.endIdx-j.startIdx)
 		}
 	}
 }

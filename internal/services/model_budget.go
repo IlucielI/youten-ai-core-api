@@ -54,6 +54,14 @@ func computeSummaryBudgets(maxInputTokens int) summaryBudgetProfile {
 
 	// Use ~50% of model's max_input_tokens converted at ~3 chars/token to leave room
 	// for system prompt, JSON schema, visual cues, and completion output.
+	// Guard against integer overflow when maxInputTokens is huge (caps are saturated at 80k+ tokens).
+	if maxInputTokens >= summaryDirectBudgetCapChars {
+		return summaryBudgetProfile{
+			directMaxChars:   summaryDirectBudgetCapChars,
+			mapChunkMaxChars: summaryMapChunkBudgetCapChars,
+			combinedMaxRunes: summaryCombinedBudgetCapRunes,
+		}
+	}
 	usableChars := (maxInputTokens / 2) * 3
 	directChars := clampInt(usableChars, summaryAbsoluteMinChars, summaryDirectBudgetCapChars)
 	combinedRunes := clampInt(usableChars, summaryAbsoluteMinChars, summaryCombinedBudgetCapRunes)
@@ -86,6 +94,10 @@ func (s *Service) resolveDiarizeChunkTextBudget(ctx context.Context) int {
 func computeDiarizeChunkTextBudget(maxInputTokens int) int {
 	if maxInputTokens <= 0 {
 		return diarizeDefaultMaxTextRunes
+	}
+	// Guard against integer overflow when maxInputTokens is huge (cap saturates at ~26.7k tokens).
+	if maxInputTokens >= diarizeMaxTextRunes*2 {
+		return diarizeMaxTextRunes
 	}
 	// Reserve ~25% of input tokens (~3 chars/token) per diarization chunk so system prompt,
 	// acoustic slice, and strict JSON output schema always fit comfortably.

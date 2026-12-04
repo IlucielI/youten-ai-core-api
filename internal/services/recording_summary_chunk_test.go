@@ -168,6 +168,11 @@ func TestSplitTranscriptIntoChunksWithOverlap_FullBudgetWithout3LineCap(t *testi
 	if len(overlapLines) <= 3 {
 		t.Errorf("expected > 3 short lines in overlap when budget allows 200 runes, got %d (%q)", len(overlapLines), chunks[1].overlapText)
 	}
+	for i := 1; i < len(chunks); i++ {
+		if rc := utf8.RuneCountInString(chunks[i].overlapText); rc > 200 {
+			t.Errorf("chunk %d overlapText exceeded 200 rune budget: got %d", i, rc)
+		}
+	}
 }
 
 type mockHierarchicalReduceLLM struct {

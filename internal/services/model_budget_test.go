@@ -1,0 +1,99 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"code-base-golang/internal/constants"
+	"code-base-golang/internal/dtos"
+)
+
+type mockModelLimitsLLM struct {
+	limits dtos.ModelLimits
+}
+
+func (m *mockModelLimitsLLM) GenerateStructured(context.Context, string, string, map[string]interface{}) (*dtos.StructuredResponse, error) {
+	return nil, nil
+}
+
+func (m *mockModelLimitsLLM) GenerateChatResponse(context.Context, string, []dtos.ChatMessageInput, dtos.ChatOptions) (*dtos.ChatResponse, error) {
+	return nil, nil
+}
+
+func (m *mockModelLimitsLLM) StreamChatResponse(context.Context, string, []dtos.ChatMessageInput, dtos.ChatOptions) (<-chan dtos.StreamChunk, error) {
+	return nil, nil
+}
+
+func (m *mockModelLimitsLLM) GetModelLimits(context.Context) dtos.ModelLimits {
+	return m.limits
+}
+
+func TestComputeModelBudgets_ScalesAndClamps(t *testing.T) {
+	defSummary := computeSummaryBudgets(0)
+	if defSummary.directMaxChars != maxDirectSummaryTranscriptChars ||
+		defSummary.mapChunkMaxChars != summaryMapChunkMaxChars ||
+		defSummary.combinedMaxRunes != maxCombinedDigestRunes {
+		t.Fatalf("unexpected fallback summary budgets: %+v", defSummary)
+	}
+	if got := computeChatFullTranscriptBudgetTokens(0); got != constants.FullTranscriptMaxBudgetTokens {
+		t.Fatalf("expected default chat budget %d, got %d", constants.FullTranscriptMaxBudgetTokens, got)
+	}
+	if got := computeDiarizeChunkTextBudget(0); got != diarizeDefaultMaxTextRunes {
+		t.Fatalf("expected default diarize budget %d, got %d", diarizeDefaultMaxTextRunes, got)
+	}
+
+	// Small 8k model scales down safely
+	smallSummary := computeSummaryBudgets(8192)
+	if smallSummary.directMaxChars != 12288 || smallSummary.mapChunkMaxChars != 4096 {
+		t.Fatalf("unexpected 8k summary budgets: %+v", smallSummary)
+	}
+	if got := computeChatFullTranscriptBudgetTokens(8192); got != 4096 {
+		t.Fatalf("expected 8k chat budget 4096, got %d", got)
+	}
+
+	// Large 1M model caps cleanly at safety limits
+	largeSummary := computeSummaryBudgets(1000000)
+	if largeSummary.directMaxChars != summaryDirectBudgetCapChars ||
+		largeSummary.mapChunkMaxChars != summaryMapChunkBudgetCapChars ||
+		largeSummary.combinedMaxRunes != summaryCombinedBudgetCapRunes {
+		t.Fatalf("unexpected 1M summary budgets: %+v", largeSummary)
+	}
+	if got := computeChatFullTranscriptBudgetTokens(1000000); got != chatFullTranscriptMaxTokens {
+		t.Fatalf("expected 1M chat budget %d, got %d", chatFullTranscriptMaxTokens, got)
+	}
+	if got := computeDiarizeChunkTextBudget(1000000); got != diarizeMaxTextRunes {
+		t.Fatalf("expected 1M diarize budget %d, got %d", diarizeMaxTextRunes, got)
+	}
+
+	// Service wiring reads from ModelLimitsProvider
+	svc := &Service{llm: &mockModelLimitsLLM{limits: dtos.ModelLimits{MaxInputTokens: 200000}}}
+	if got := svc.resolveChatFullTranscriptBudgetTokens(context.Background()); got != chatFullTranscriptMaxTokens {
+		t.Fatalf("expected service chat budget %d, got %d", chatFullTranscriptMaxTokens, got)
+	}
+}
+
+func TestBuildDiarizeChunkJobs_RespectsRuneBudgetAndSegmentCap(t *testing.T) {
+	var longSegments []dtos.SegmentResult
+	for i := 0; i < 12; i++ {
+		longSegments = append(longSegments, dtos.SegmentResult{
+			ID:    i,
+			Start: float64(i * 10),
+			End:   float64((i + 1) * 10),
+			Text:  fmt.Sprintf("Segmen %d %s", i, strings.Repeat("kata ", 200)), // ~1050 runes each
+		})
+	}
+
+	// With maxSegmentsPerChunk=25 but maxRunesPerChunk=3500, each chunk should hold ~3 segments => 4 jobs
+	jobs := buildDiarizeChunkJobs(longSegments, nil, "", 120.0, 25, 3500)
+	if len(jobs) < 4 {
+		t.Fatalf("expected at least 4 rune-bounded diarize jobs, got %d", len(jobs))
+	}
+	for i, j := range jobs {
+		if j.endIdx <= j.startIdx {
+			t.Errorf("job %d has invalid range [%d:%d]", i, j.startIdx, j.endIdx)
+		}
+	}
+}
+

@@ -12,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"code-base-golang/internal/config"
@@ -24,11 +26,16 @@ import (
 
 // OmniRouteLLM implements services.LLMProvider using an OpenAI-compatible /chat/completions endpoint.
 type OmniRouteLLM struct {
-	baseURL     string
-	apiKey      string
-	model       string
-	visionModel string
-	httpClient  *http.Client
+	baseURL          string
+	apiKey           string
+	model            string
+	visionModel      string
+	httpClient       *http.Client
+	limitsMu         sync.RWMutex
+	detectMu         sync.Mutex
+	limits           dtos.ModelLimits
+	limitsLoaded     atomic.Bool
+	lastLimitAttempt time.Time
 }
 
 // NewOmniRoute creates a new OmniRoute OpenAI-compatible LLM adapter.

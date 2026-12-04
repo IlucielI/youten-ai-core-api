@@ -593,7 +593,7 @@ func (s *Service) retrieveFullTranscriptContext(
 	for _, c := range allChunks {
 		totalTokens += EstimateTokens(c.Content)
 	}
-	if totalTokens <= constants.FullTranscriptMaxBudgetTokens {
+	if totalTokens <= s.resolveChatFullTranscriptBudgetTokens(ctx) {
 		allChunks = append(allChunks, buildVisualKeyframeChunks(keyframes, len(allChunks))...)
 		return allChunks, nil
 	}

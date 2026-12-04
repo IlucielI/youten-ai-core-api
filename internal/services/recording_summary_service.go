@@ -457,43 +457,44 @@ func isPromptTooLongError(err error) bool {
 }
 
 func (s *Service) condenseTranscriptForSummary(ctx context.Context, recordingID uuid.UUID, transcriptBody string, targetLang string) string {
+	budgets := s.resolveSummaryBudgets(ctx)
 	trimmed := strings.TrimSpace(transcriptBody)
-	if utf8.RuneCountInString(trimmed) <= maxDirectSummaryTranscriptChars {
+	if utf8.RuneCountInString(trimmed) <= budgets.directMaxChars {
 		return trimmed
 	}
 
-	combined := s.runMapReduceCondensePass(ctx, recordingID, trimmed, targetLang, 1)
+	combined := s.runMapReduceCondensePass(ctx, recordingID, trimmed, targetLang, 1, budgets)
 	for depth := 1; depth <= maxHierarchicalReduceDepth; depth++ {
-		if utf8.RuneCountInString(combined) <= maxCombinedDigestRunes {
+		if utf8.RuneCountInString(combined) <= budgets.combinedMaxRunes {
 			return combined
 		}
 		if ctx.Err() != nil || s.llm == nil {
 			break
 		}
 		log.Printf("[SUMMARY HIERARCHICAL REDUCE] recording %s: pass %d/%d (input_runes=%d > budget=%d)",
-			recordingID.String(), depth, maxHierarchicalReduceDepth, utf8.RuneCountInString(combined), maxCombinedDigestRunes)
-		combined = s.runMapReduceCondensePass(ctx, recordingID, combined, targetLang, depth+1)
+			recordingID.String(), depth, maxHierarchicalReduceDepth, utf8.RuneCountInString(combined), budgets.combinedMaxRunes)
+		combined = s.runMapReduceCondensePass(ctx, recordingID, combined, targetLang, depth+1, budgets)
 	}
 
-	if utf8.RuneCountInString(combined) > maxCombinedDigestRunes {
+	if utf8.RuneCountInString(combined) > budgets.combinedMaxRunes {
 		log.Printf("[SUMMARY WARN] recording %s: combined digest (%d runes) still exceeds budget (%d) after hierarchical reduce; applying uniform line sampling",
-			recordingID.String(), utf8.RuneCountInString(combined), maxCombinedDigestRunes)
-		return uniformLineSampleCondense(combined, maxCombinedDigestRunes)
+			recordingID.String(), utf8.RuneCountInString(combined), budgets.combinedMaxRunes)
+		return uniformLineSampleCondense(combined, budgets.combinedMaxRunes)
 	}
 	return combined
 }
 
-func (s *Service) runMapReduceCondensePass(ctx context.Context, recordingID uuid.UUID, inputText string, targetLang string, passNum int) string {
-	chunks := splitTranscriptIntoChunksWithOverlap(inputText, summaryMapChunkMaxChars, summaryChunkOverlapRunes)
+func (s *Service) runMapReduceCondensePass(ctx context.Context, recordingID uuid.UUID, inputText string, targetLang string, passNum int, budgets summaryBudgetProfile) string {
+	chunks := splitTranscriptIntoChunksWithOverlap(inputText, budgets.mapChunkMaxChars, summaryChunkOverlapRunes)
 	if len(chunks) <= 1 {
-		if utf8.RuneCountInString(inputText) <= maxCombinedDigestRunes {
+		if utf8.RuneCountInString(inputText) <= budgets.combinedMaxRunes {
 			return inputText
 		}
-		return uniformLineSampleCondense(inputText, maxCombinedDigestRunes)
+		return uniformLineSampleCondense(inputText, budgets.combinedMaxRunes)
 	}
 
 	headerOverhead := len(chunks) * 50
-	usableBudget := maxCombinedDigestRunes - headerOverhead
+	usableBudget := budgets.combinedMaxRunes - headerOverhead
 	perChunkTarget := usableBudget / len(chunks)
 	if perChunkTarget < minCondensedChunkChars {
 		perChunkTarget = minCondensedChunkChars

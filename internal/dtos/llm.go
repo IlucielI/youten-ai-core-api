@@ -11,6 +11,14 @@ type LLMUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+// ModelLimits captures detected context and token limits for the active LLM model.
+type ModelLimits struct {
+	Model           string `json:"model"`
+	ContextLength   int    `json:"context_length"`
+	MaxInputTokens  int    `json:"max_input_tokens"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+}
+
 // ChatMessageInput represents an input message in a conversation.
 type ChatMessageInput struct {
 	Role    string `json:"role"` // "system", "user", "assistant"

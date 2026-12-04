@@ -360,6 +360,7 @@ const (
 	minCondensedChunkChars          = 1500
 	maxCondensedChunkChars          = 8000
 	maxCombinedDigestRunes          = 22000
+	maxHierarchicalReduceDepth      = 2
 )
 
 type summaryChunkJob struct {
@@ -411,7 +412,7 @@ func (s *Service) generateStructuredSummary(
 			if shrunkTarget < 1200 && transcriptRunes >= 1200 {
 				shrunkTarget = 1200
 			}
-			effectiveTranscript = smartDeterministicCondense(effectiveTranscript, shrunkTarget)
+			effectiveTranscript = uniformLineSampleCondense(effectiveTranscript, shrunkTarget)
 		}
 		if attempt < 3 {
 			if waitErr := waitSummaryRetry(ctx, attempt); waitErr != nil {
@@ -461,9 +462,34 @@ func (s *Service) condenseTranscriptForSummary(ctx context.Context, recordingID 
 		return trimmed
 	}
 
-	chunks := splitTranscriptIntoChunksWithOverlap(trimmed, summaryMapChunkMaxChars, summaryChunkOverlapRunes)
+	combined := s.runMapReduceCondensePass(ctx, recordingID, trimmed, targetLang, 1)
+	for depth := 1; depth <= maxHierarchicalReduceDepth; depth++ {
+		if utf8.RuneCountInString(combined) <= maxCombinedDigestRunes {
+			return combined
+		}
+		if ctx.Err() != nil || s.llm == nil {
+			break
+		}
+		log.Printf("[SUMMARY HIERARCHICAL REDUCE] recording %s: pass %d/%d (input_runes=%d > budget=%d)",
+			recordingID.String(), depth, maxHierarchicalReduceDepth, utf8.RuneCountInString(combined), maxCombinedDigestRunes)
+		combined = s.runMapReduceCondensePass(ctx, recordingID, combined, targetLang, depth+1)
+	}
+
+	if utf8.RuneCountInString(combined) > maxCombinedDigestRunes {
+		log.Printf("[SUMMARY WARN] recording %s: combined digest (%d runes) still exceeds budget (%d) after hierarchical reduce; applying uniform line sampling",
+			recordingID.String(), utf8.RuneCountInString(combined), maxCombinedDigestRunes)
+		return uniformLineSampleCondense(combined, maxCombinedDigestRunes)
+	}
+	return combined
+}
+
+func (s *Service) runMapReduceCondensePass(ctx context.Context, recordingID uuid.UUID, inputText string, targetLang string, passNum int) string {
+	chunks := splitTranscriptIntoChunksWithOverlap(inputText, summaryMapChunkMaxChars, summaryChunkOverlapRunes)
 	if len(chunks) <= 1 {
-		return smartDeterministicCondense(trimmed, maxDirectSummaryTranscriptChars)
+		if utf8.RuneCountInString(inputText) <= maxCombinedDigestRunes {
+			return inputText
+		}
+		return uniformLineSampleCondense(inputText, maxCombinedDigestRunes)
 	}
 
 	headerOverhead := len(chunks) * 50
@@ -486,8 +512,8 @@ func (s *Service) condenseTranscriptForSummary(ctx context.Context, recordingID 
 		numWorkers = maxWorkers
 	}
 
-	log.Printf("[SUMMARY MAP-REDUCE START] recording %s: condensing transcript (%d chars, %d chunks, %d workers, target_lang=%s)",
-		recordingID.String(), len(trimmed), len(chunks), numWorkers, targetLang)
+	log.Printf("[SUMMARY MAP-REDUCE START] recording %s: pass=%d condensing (%d runes, %d chunks, %d workers, target_per_chunk=%d, target_lang=%s)",
+		recordingID.String(), passNum, utf8.RuneCountInString(inputText), len(chunks), numWorkers, perChunkTarget, targetLang)
 
 	jobChan := make(chan summaryChunkJob, len(chunks))
 	for _, c := range chunks {
@@ -507,7 +533,7 @@ func (s *Service) condenseTranscriptForSummary(ctx context.Context, recordingID 
 		go func() {
 			defer wg.Done()
 			for job := range jobChan {
-				results[job.index] = s.condenseSingleSummaryChunk(ctx, job.index, len(chunks), job.overlapText, job.text, targetLang, perChunkTarget)
+				results[job.index] = s.condenseSingleSummaryChunk(ctx, recordingID, passNum, job.index, len(chunks), job.overlapText, job.text, targetLang, perChunkTarget)
 				done := atomic.AddInt64(&completed, 1)
 				s.touchSummarizingHeartbeat(ctx, recordingID, done, total)
 			}
@@ -520,11 +546,8 @@ func (s *Service) condenseTranscriptForSummary(ctx context.Context, recordingID 
 		sb.WriteString(fmt.Sprintf("--- [Part %d/%d] ---\n%s\n\n", i+1, len(results), strings.TrimSpace(digest)))
 	}
 	combined := strings.TrimSpace(sb.String())
-	log.Printf("[SUMMARY MAP-REDUCE DONE] recording %s: condensed into %d runes in %s",
-		recordingID.String(), utf8.RuneCountInString(combined), time.Since(start).Round(time.Millisecond))
-	if utf8.RuneCountInString(combined) > maxCombinedDigestRunes {
-		return smartDeterministicCondense(combined, maxCombinedDigestRunes)
-	}
+	log.Printf("[SUMMARY MAP-REDUCE DONE] recording %s: pass=%d condensed into %d runes in %s",
+		recordingID.String(), passNum, utf8.RuneCountInString(combined), time.Since(start).Round(time.Millisecond))
 	return combined
 }
 
@@ -534,11 +557,15 @@ func (s *Service) touchSummarizingHeartbeat(ctx context.Context, recordingID uui
 	}
 	prog := 60 + int((float64(done)/float64(total))*20.0)
 	s.publishCustomProgress(recordingID, models.RecordingStatusSummarizing, "SUMMARIZING", prog)
-	_ = s.repo.UpdateRecordingStatus(ctx, recordingID, models.RecordingStatusSummarizing, nil, nil)
+	if s.repo != nil {
+		_ = s.repo.UpdateRecordingStatus(ctx, recordingID, models.RecordingStatusSummarizing, nil, nil)
+	}
 }
 
 func (s *Service) condenseSingleSummaryChunk(
 	ctx context.Context,
+	recordingID uuid.UUID,
+	passNum int,
 	chunkIdx int,
 	totalChunks int,
 	overlapText string,
@@ -546,8 +573,14 @@ func (s *Service) condenseSingleSummaryChunk(
 	targetLang string,
 	maxDigestChars int,
 ) string {
+	inputRunes := utf8.RuneCountInString(chunkText)
+	overlapRunes := utf8.RuneCountInString(overlapText)
+
 	if ctx.Err() != nil || s.llm == nil {
-		return smartDeterministicCondense(chunkText, maxDigestChars)
+		fallback := uniformLineSampleCondense(chunkText, maxDigestChars)
+		log.Printf("[SUMMARY CHUNK] recording %s: pass=%d chunk=%d/%d input_runes=%d overlap_runes=%d output_runes=%d fallback=true",
+			recordingID.String(), passNum, chunkIdx+1, totalChunks, inputRunes, overlapRunes, utf8.RuneCountInString(fallback))
+		return fallback
 	}
 
 	langHint := strings.TrimSpace(targetLang)
@@ -607,7 +640,10 @@ func (s *Service) condenseSingleSummaryChunk(
 		if attempt < 2 {
 			select {
 			case <-ctx.Done():
-				return smartDeterministicCondense(chunkText, maxDigestChars)
+				fallback := uniformLineSampleCondense(chunkText, maxDigestChars)
+				log.Printf("[SUMMARY CHUNK] recording %s: pass=%d chunk=%d/%d input_runes=%d overlap_runes=%d output_runes=%d fallback=true",
+					recordingID.String(), passNum, chunkIdx+1, totalChunks, inputRunes, overlapRunes, utf8.RuneCountInString(fallback))
+				return fallback
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
@@ -615,14 +651,15 @@ func (s *Service) condenseSingleSummaryChunk(
 
 	if err != nil || res == nil || strings.TrimSpace(res.Content) == "" {
 		log.Printf("[SUMMARY WARN] map-reduce chunk %d/%d condensation fallback: %v", chunkIdx+1, totalChunks, err)
-		return smartDeterministicCondense(chunkText, maxDigestChars)
+		fallback := uniformLineSampleCondense(chunkText, maxDigestChars)
+		log.Printf("[SUMMARY CHUNK] recording %s: pass=%d chunk=%d/%d input_runes=%d overlap_runes=%d output_runes=%d fallback=true",
+			recordingID.String(), passNum, chunkIdx+1, totalChunks, inputRunes, overlapRunes, utf8.RuneCountInString(fallback))
+		return fallback
 	}
 
 	digest := strings.TrimSpace(res.Content)
-	// Allow headroom up to 1.5x target without destructive line dropping
-	if utf8.RuneCountInString(digest) > (maxDigestChars*15)/10+500 {
-		return smartDeterministicCondense(digest, maxDigestChars)
-	}
+	log.Printf("[SUMMARY CHUNK] recording %s: pass=%d chunk=%d/%d input_runes=%d overlap_runes=%d output_runes=%d fallback=false",
+		recordingID.String(), passNum, chunkIdx+1, totalChunks, inputRunes, overlapRunes, utf8.RuneCountInString(digest))
 	return digest
 }
 
@@ -639,29 +676,7 @@ func splitTranscriptIntoChunksWithOverlap(transcriptBody string, maxChunkChars i
 
 	result := make([]summaryChunkJob, len(rawChunks))
 	for i, c := range rawChunks {
-		var overlap string
-		if i > 0 && overlapChars > 0 {
-			prevLines := strings.Split(rawChunks[i-1], "\n")
-			var selectedPrev []string
-			accum := 0
-			// Take up to 3 trailing lines from previous chunk
-			for j := len(prevLines) - 1; j >= 0; j-- {
-				line := strings.TrimSpace(prevLines[j])
-				if line == "" {
-					continue
-				}
-				lineRunes := utf8.RuneCountInString(line)
-				if accum > 0 && accum+lineRunes+1 > overlapChars {
-					break
-				}
-				selectedPrev = append([]string{line}, selectedPrev...)
-				accum += lineRunes + 1
-				if len(selectedPrev) >= 3 {
-					break
-				}
-			}
-			overlap = strings.Join(selectedPrev, "\n")
-		}
+		overlap := extractTrailingOverlap(rawChunks, i, overlapChars)
 		result[i] = summaryChunkJob{
 			index:       i,
 			overlapText: overlap,
@@ -671,50 +686,135 @@ func splitTranscriptIntoChunksWithOverlap(transcriptBody string, maxChunkChars i
 	return result
 }
 
+func extractTrailingOverlap(rawChunks []string, idx int, overlapChars int) string {
+	if idx <= 0 || overlapChars <= 0 {
+		return ""
+	}
+	prevLines := strings.Split(rawChunks[idx-1], "\n")
+	var selectedPrev []string
+	accum := 0
+	for j := len(prevLines) - 1; j >= 0; j-- {
+		line := strings.TrimSpace(prevLines[j])
+		if line == "" {
+			continue
+		}
+		lineRunes := utf8.RuneCountInString(line)
+		if accum == 0 && lineRunes > overlapChars {
+			r := []rune(line)
+			return string(r[len(r)-overlapChars:])
+		}
+		if accum > 0 && accum+lineRunes+1 > overlapChars {
+			break
+		}
+		selectedPrev = append([]string{line}, selectedPrev...)
+		accum += lineRunes + 1
+	}
+	return strings.Join(selectedPrev, "\n")
+}
+
+func normalizeLinesForChunking(transcriptBody string, maxChunkChars int) ([]string, int) {
+	rawLines := strings.Split(transcriptBody, "\n")
+	var lines []string
+	totalRunes := 0
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		for utf8.RuneCountInString(trimmed) > maxChunkChars {
+			runes := []rune(trimmed)
+			part := strings.TrimSpace(string(runes[:maxChunkChars]))
+			if part != "" {
+				lines = append(lines, part)
+				totalRunes += utf8.RuneCountInString(part) + 1
+			}
+			trimmed = strings.TrimSpace(string(runes[maxChunkChars:]))
+		}
+		if trimmed != "" {
+			lines = append(lines, trimmed)
+			totalRunes += utf8.RuneCountInString(trimmed) + 1
+		}
+	}
+	return lines, totalRunes
+}
+
 func splitTranscriptIntoChunks(transcriptBody string, maxChunkChars int) []string {
-	if maxChunkChars <= 0 || utf8.RuneCountInString(transcriptBody) <= maxChunkChars {
-		return []string{transcriptBody}
+	trimmedBody := strings.TrimSpace(transcriptBody)
+	if maxChunkChars <= 0 || utf8.RuneCountInString(trimmedBody) <= maxChunkChars {
+		return []string{trimmedBody}
 	}
 
-	lines := strings.Split(transcriptBody, "\n")
+	lines, totalRunes := normalizeLinesForChunking(trimmedBody, maxChunkChars)
+	if len(lines) == 0 {
+		return []string{trimmedBody}
+	}
+
+	numChunks := (totalRunes + maxChunkChars - 1) / maxChunkChars
+	if numChunks < 1 {
+		numChunks = 1
+	}
+
 	var chunks []string
 	var current strings.Builder
 	currentRunes := 0
+	remainingRunes := totalRunes
+
+	computeTarget := func(remRunes int, chunkCount int) (int, int) {
+		remChunks := numChunks - chunkCount
+		if remChunks < 1 {
+			remChunks = 1
+		}
+		target := (remRunes + remChunks - 1) / remChunks
+		if target > maxChunkChars {
+			target = maxChunkChars
+		}
+		return target, remChunks
+	}
+
+	dynamicTarget, remainingChunks := computeTarget(remainingRunes, 0)
 
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
+		lineRunes := utf8.RuneCountInString(line)
+		lineCost := lineRunes
+		if currentRunes > 0 {
+			lineCost++
 		}
 
-		for utf8.RuneCountInString(trimmed) > maxChunkChars {
-			if current.Len() > 0 {
-				chunks = append(chunks, strings.TrimSpace(current.String()))
-				current.Reset()
-				currentRunes = 0
-			}
-			runes := []rune(trimmed)
-			chunks = append(chunks, string(runes[:maxChunkChars]))
-			trimmed = strings.TrimSpace(string(runes[maxChunkChars:]))
-		}
-		if trimmed == "" {
-			continue
-		}
-
-		trimmedRunes := utf8.RuneCountInString(trimmed)
-		if currentRunes > 0 && currentRunes+trimmedRunes+1 > maxChunkChars {
+		if shouldFlushBalancedChunk(currentRunes, lineCost, dynamicTarget, maxChunkChars, remainingChunks) {
 			chunks = append(chunks, strings.TrimSpace(current.String()))
 			current.Reset()
 			currentRunes = 0
+			lineCost = lineRunes
+			dynamicTarget, remainingChunks = computeTarget(remainingRunes, len(chunks))
 		}
-		current.WriteString(trimmed)
-		current.WriteByte('\n')
-		currentRunes += trimmedRunes + 1
+
+		if current.Len() > 0 {
+			current.WriteByte('\n')
+		}
+		current.WriteString(line)
+		currentRunes += lineCost
+		remainingRunes -= lineRunes + 1
 	}
 	if current.Len() > 0 {
 		chunks = append(chunks, strings.TrimSpace(current.String()))
 	}
 	return chunks
+}
+
+func shouldFlushBalancedChunk(currentRunes, lineCost, dynamicTarget, maxChunkChars, remainingChunks int) bool {
+	if currentRunes == 0 {
+		return false
+	}
+	if currentRunes+lineCost > maxChunkChars {
+		return true
+	}
+	if remainingChunks <= 1 || currentRunes+lineCost <= dynamicTarget {
+		return false
+	}
+	// Include the line if doing so brings the chunk closer to dynamicTarget than flushing now.
+	overshoot := (currentRunes + lineCost) - dynamicTarget
+	undershoot := dynamicTarget - currentRunes
+	return overshoot >= undershoot
 }
 
 func truncateRunes(s string, maxRunes int) string {
@@ -729,144 +829,78 @@ func truncateRunes(s string, maxRunes int) string {
 }
 
 func deterministicCondenseChunk(text string, maxChars int) string {
-	return smartDeterministicCondense(text, maxChars)
+	return uniformLineSampleCondense(text, maxChars)
 }
 
-func isPriorityLine(line string) bool {
-	lower := strings.ToLower(line)
-	if strings.HasPrefix(line, "--- [") {
-		return true
-	}
-	priorityKeywords := []string{
-		"decision", "keputusan", "sepakat", "setuju", "disepakati",
-		"action item", "action:", "action :", "tindakan", "tugas", "pic:", "pic :", "pic ", "deadline", "target", "due date",
-		"kesimpulan", "blocker", "masalah", "open point", "open issue",
-		"risk", "risiko", "catatan", "rekomendasi", "rfc", "adr",
-	}
-	for _, kw := range priorityKeywords {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-func smartDeterministicCondense(text string, maxChars int) string {
+func uniformLineSampleCondense(text string, maxChars int) string {
 	trimmed := strings.TrimSpace(text)
-	if maxChars <= 0 || utf8.RuneCountInString(trimmed) <= maxChars {
+	if maxChars <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(trimmed) <= maxChars {
 		return trimmed
 	}
 
-	lines := strings.Split(trimmed, "\n")
-	if len(lines) <= 1 {
+	rawLines := strings.Split(trimmed, "\n")
+	if len(rawLines) <= 1 {
 		return truncateRunes(trimmed, maxChars)
 	}
 
-	type indexedLine struct {
-		index    int
-		text     string
-		runes    int
-		priority bool
+	type lineItem struct {
+		text  string
+		runes int
 	}
-
-	var allLines []indexedLine
-	var priorityLines []indexedLine
-	var dialogueLines []indexedLine
-
-	for idx, line := range lines {
-		clean := strings.TrimSpace(line)
+	var items []lineItem
+	totalRunes := 0
+	for _, l := range rawLines {
+		clean := strings.TrimSpace(l)
 		if clean == "" {
 			continue
 		}
-		rCount := utf8.RuneCountInString(clean)
-		item := indexedLine{
-			index:    idx,
-			text:     clean,
-			runes:    rCount,
-			priority: isPriorityLine(clean),
-		}
-		allLines = append(allLines, item)
-		if item.priority {
-			priorityLines = append(priorityLines, item)
-		} else {
-			dialogueLines = append(dialogueLines, item)
-		}
+		rc := utf8.RuneCountInString(clean)
+		items = append(items, lineItem{text: clean, runes: rc})
+		totalRunes += rc
 	}
-
-	if len(allLines) == 0 {
+	if len(items) == 0 {
 		return truncateRunes(trimmed, maxChars)
 	}
 
-	priorityRunes := 0
-	for _, pl := range priorityLines {
-		priorityRunes += pl.runes + 1
+	avgRunes := totalRunes / len(items)
+	if avgRunes < 1 {
+		avgRunes = 1
 	}
-
-	selectedMap := make(map[int]string)
-	budgetRemaining := maxChars
-
-	if priorityRunes <= maxChars {
-		for _, pl := range priorityLines {
-			selectedMap[pl.index] = pl.text
-		}
-		budgetRemaining -= priorityRunes
-
-		if len(dialogueLines) > 0 && budgetRemaining > 20 {
-			dialogueBudget := budgetRemaining
-			avgLen := 0
-			for _, dl := range dialogueLines {
-				avgLen += dl.runes
-			}
-			avgLen /= len(dialogueLines)
-			if avgLen < 20 {
-				avgLen = 20
-			}
-			targetCount := dialogueBudget / (avgLen + 1)
-			if targetCount > 0 {
-				step := 1
-				if len(dialogueLines) > targetCount {
-					step = len(dialogueLines) / targetCount
-					if step < 1 {
-						step = 1
-					}
-				}
-				usedDialogue := 0
-				for i := 0; i < len(dialogueLines); i += step {
-					dl := dialogueLines[i]
-					if usedDialogue+dl.runes+1 > dialogueBudget {
-						break
-					}
-					selectedMap[dl.index] = dl.text
-					usedDialogue += dl.runes + 1
-				}
-			}
-		}
-	} else {
-		used := 0
-		for _, pl := range priorityLines {
-			if used+pl.runes+1 > maxChars {
-				break
-			}
-			selectedMap[pl.index] = pl.text
-			used += pl.runes + 1
-		}
+	targetCount := maxChars / (avgRunes + 1)
+	if targetCount < 1 {
+		targetCount = 1
 	}
-
-	if len(selectedMap) == 0 {
-		return truncateRunes(trimmed, maxChars)
+	if targetCount > len(items) {
+		targetCount = len(items)
 	}
 
 	var resultLines []string
-	for _, item := range allLines {
-		if txt, exists := selectedMap[item.index]; exists {
-			resultLines = append(resultLines, txt)
+	used := 0
+	lastPicked := -1
+	for i := 0; i < targetCount; i++ {
+		idx := (i * len(items)) / targetCount
+		if idx <= lastPicked {
+			continue
 		}
+		item := items[idx]
+		cost := item.runes
+		if len(resultLines) > 0 {
+			cost++
+		}
+		if used+cost > maxChars {
+			continue
+		}
+		resultLines = append(resultLines, item.text)
+		used += cost
+		lastPicked = idx
 	}
 
-	assembled := strings.Join(resultLines, "\n")
-	if utf8.RuneCountInString(assembled) > maxChars {
-		return truncateRunes(assembled, maxChars)
+	if len(resultLines) == 0 {
+		return truncateRunes(trimmed, maxChars)
 	}
-	return assembled
+	return strings.Join(resultLines, "\n")
 }
 

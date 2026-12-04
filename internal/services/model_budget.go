@@ -11,14 +11,13 @@ const (
 	summaryDirectBudgetCapChars   = 120000
 	summaryCombinedBudgetCapRunes = 120000
 	summaryMapChunkBudgetCapChars = 40000
-	summaryMinDirectChars         = 4000
-	summaryMinMapChunkChars       = 3000
+	summaryAbsoluteMinChars       = 300
 
-	chatFullTranscriptMinTokens = 4000
+	chatFullTranscriptMinTokens = 500
 	chatFullTranscriptMaxTokens = 40000
 
 	diarizeDefaultMaxTextRunes = 8000
-	diarizeMinTextRunes        = 3000
+	diarizeAbsoluteMinRunes    = 500
 	diarizeMaxTextRunes        = 20000
 )
 
@@ -56,9 +55,9 @@ func computeSummaryBudgets(maxInputTokens int) summaryBudgetProfile {
 	// Use ~50% of model's max_input_tokens converted at ~3 chars/token to leave room
 	// for system prompt, JSON schema, visual cues, and completion output.
 	usableChars := (maxInputTokens / 2) * 3
-	directChars := clampInt(usableChars, summaryMinDirectChars, summaryDirectBudgetCapChars)
-	combinedRunes := clampInt(usableChars, summaryMinDirectChars, summaryCombinedBudgetCapRunes)
-	mapChunkChars := clampInt(usableChars/3, summaryMinMapChunkChars, summaryMapChunkBudgetCapChars)
+	directChars := clampInt(usableChars, summaryAbsoluteMinChars, summaryDirectBudgetCapChars)
+	combinedRunes := clampInt(usableChars, summaryAbsoluteMinChars, summaryCombinedBudgetCapRunes)
+	mapChunkChars := clampInt(usableChars/3, summaryAbsoluteMinChars, summaryMapChunkBudgetCapChars)
 
 	return summaryBudgetProfile{
 		directMaxChars:   directChars,
@@ -90,7 +89,7 @@ func computeDiarizeChunkTextBudget(maxInputTokens int) int {
 	}
 	// Reserve ~25% of input tokens (~3 chars/token) per diarization chunk so system prompt,
 	// acoustic slice, and strict JSON output schema always fit comfortably.
-	return clampInt((maxInputTokens/4)*3, diarizeMinTextRunes, diarizeMaxTextRunes)
+	return clampInt((maxInputTokens/4)*3, diarizeAbsoluteMinRunes, diarizeMaxTextRunes)
 }
 
 func clampInt(val, minVal, maxVal int) int {

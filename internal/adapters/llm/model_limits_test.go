@@ -113,18 +113,26 @@ func TestOmniRouteLLM_GetModelLimits_CooldownAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 0 HTTP hits for cancelled context, got %d", hits.Load())
 	}
 
-	// Concurrent calls when server fails should hit once (single-model + catalog fallback = 2 requests) then enter 30s cooldown
+	// Concurrent calls with synchronization barrier when server fails should hit once (single-model + catalog fallback = 2 requests) then enter 30s cooldown
+	const workers = 6
+	var ready sync.WaitGroup
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
+	start := make(chan struct{})
+	ready.Add(workers)
+	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			ready.Done()
+			<-start
 			got := adapter.GetModelLimits(context.Background())
 			if got.MaxInputTokens != 0 {
 				t.Errorf("expected 0 MaxInputTokens on failure, got %d", got.MaxInputTokens)
 			}
 		}()
 	}
+	ready.Wait()
+	close(start)
 	wg.Wait()
 
 	if hits.Load() != 2 {

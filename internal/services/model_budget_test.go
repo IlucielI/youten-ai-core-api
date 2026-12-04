@@ -44,6 +44,18 @@ func TestComputeModelBudgets_ScalesAndClamps(t *testing.T) {
 		t.Fatalf("expected default diarize budget %d, got %d", diarizeDefaultMaxTextRunes, got)
 	}
 
+	// Tiny 1k model must not be forced above its own usableChars
+	tinySummary := computeSummaryBudgets(1000)
+	if tinySummary.directMaxChars != 1500 || tinySummary.mapChunkMaxChars != 500 || tinySummary.combinedMaxRunes != 1500 {
+		t.Fatalf("unexpected 1k summary budgets: %+v", tinySummary)
+	}
+	if got := computeChatFullTranscriptBudgetTokens(1000); got != 500 {
+		t.Fatalf("expected 1k chat budget 500, got %d", got)
+	}
+	if got := computeDiarizeChunkTextBudget(1000); got != 750 {
+		t.Fatalf("expected 1k diarize budget 750, got %d", got)
+	}
+
 	// Small 8k model scales down safely
 	smallSummary := computeSummaryBudgets(8192)
 	if smallSummary.directMaxChars != 12288 || smallSummary.mapChunkMaxChars != 4096 {

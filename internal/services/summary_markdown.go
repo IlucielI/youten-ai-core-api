@@ -27,6 +27,9 @@ func AssembleStructuredMarkdown(structMap map[string]interface{}, fallbackRaw st
 	renderOpenPoints(&sb, structMap)
 	renderActionItems(&sb, structMap)
 	renderKeyTakeaways(&sb, structMap)
+	renderAmbiguityAlerts(&sb, structMap)
+	renderCrossTeamDependencies(&sb, structMap)
+	renderStakeholderTranslations(&sb, structMap)
 
 	res := strings.TrimSpace(sb.String())
 	if res == "" {
@@ -62,13 +65,15 @@ func hasStructuredSections(structMap map[string]interface{}) bool {
 		"action_items",
 		"next_steps",
 		"key_takeaways",
+		"ambiguity_alerts",
+		"cross_team_dependencies",
 	}
 	for _, k := range keys {
 		if raw, ok := structMap[k].([]interface{}); ok && hasRenderableItems(raw) {
 			return true
 		}
 	}
-	return false
+	return hasRenderableStakeholderTranslations(structMap)
 }
 
 func renderTitleAndOverview(sb *strings.Builder, structMap map[string]interface{}, hasSections bool) {
@@ -373,4 +378,181 @@ func sliceContains(slice []string, val string) bool {
 		}
 	}
 	return false
+}
+
+var stakeholderTranslationRoles = []struct {
+	key   string
+	label string
+}{
+	{key: "dev_to_pm", label: "Dev to PM"},
+	{key: "pm_to_executive", label: "PM to Executive"},
+	{key: "technical_to_business", label: "Technical to Business"},
+	{key: "custom_translation", label: "Custom Translation"},
+}
+
+func hasRenderableStakeholderTranslations(structMap map[string]interface{}) bool {
+	rawTrans, ok := structMap["stakeholder_translations"].(map[string]interface{})
+	if !ok || len(rawTrans) == 0 {
+		return false
+	}
+	for _, role := range stakeholderTranslationRoles {
+		subMap, ok := rawTrans[role.key].(map[string]interface{})
+		if ok && hasNonEmptyTranslation(subMap) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonEmptyTranslation(subMap map[string]interface{}) bool {
+	return extractFirstString(subMap, "key_message", "business_impact", "risks_and_tradeoffs", "recommended_next_step") != ""
+}
+
+func renderAmbiguityAlerts(sb *strings.Builder, structMap map[string]interface{}) {
+	rawAlerts, ok := structMap["ambiguity_alerts"].([]interface{})
+	if !ok || len(rawAlerts) == 0 {
+		return
+	}
+
+	var buf strings.Builder
+	for _, raw := range rawAlerts {
+		alertMap, ok := raw.(map[string]interface{})
+		if !ok || len(alertMap) == 0 {
+			continue
+		}
+		quoteOrTopic := extractFirstString(alertMap, "quote_or_topic")
+		if quoteOrTopic == "" {
+			continue
+		}
+		writeAmbiguityAlertItem(&buf, quoteOrTopic, alertMap)
+	}
+
+	if buf.Len() == 0 {
+		return
+	}
+
+	sb.WriteString("## Ambiguity Detector\n\n")
+	sb.WriteString(buf.String())
+	sb.WriteString("\n")
+}
+
+func writeAmbiguityAlertItem(buf *strings.Builder, quoteOrTopic string, alertMap map[string]interface{}) {
+	severity := extractFirstString(alertMap, "severity")
+	ambiguityType := extractFirstString(alertMap, "ambiguity_type")
+	impactRisk := extractFirstString(alertMap, "impact_risk")
+	clarification := extractFirstString(alertMap, "suggested_clarification")
+
+	header := quoteOrTopic
+	if severity != "" {
+		header = fmt.Sprintf("[%s] %s", severity, quoteOrTopic)
+	}
+	if ambiguityType != "" {
+		buf.WriteString(fmt.Sprintf("- **%s** *(%s)*\n", header, ambiguityType))
+	} else {
+		buf.WriteString(fmt.Sprintf("- **%s**\n", header))
+	}
+	if impactRisk != "" {
+		buf.WriteString(fmt.Sprintf("  - Impact / Risk: %s\n", impactRisk))
+	}
+	if clarification != "" {
+		buf.WriteString(fmt.Sprintf("  - Suggested Clarification: %s\n", clarification))
+	}
+}
+
+func renderCrossTeamDependencies(sb *strings.Builder, structMap map[string]interface{}) {
+	rawDeps, ok := structMap["cross_team_dependencies"].([]interface{})
+	if !ok || len(rawDeps) == 0 {
+		return
+	}
+
+	var buf strings.Builder
+	for _, raw := range rawDeps {
+		depMap, ok := raw.(map[string]interface{})
+		if !ok || len(depMap) == 0 {
+			continue
+		}
+		depItem := extractFirstString(depMap, "dependency_item")
+		if depItem == "" {
+			continue
+		}
+		writeCrossTeamDependencyItem(&buf, depItem, depMap)
+	}
+
+	if buf.Len() == 0 {
+		return
+	}
+
+	sb.WriteString("## Cross-Team Dependency Mapper\n\n")
+	sb.WriteString(buf.String())
+	sb.WriteString("\n")
+}
+
+func writeCrossTeamDependencyItem(buf *strings.Builder, depItem string, depMap map[string]interface{}) {
+	sourceTeam := extractFirstString(depMap, "source_team")
+	targetTeam := extractFirstString(depMap, "target_team")
+	depType := extractFirstString(depMap, "dependency_type")
+	status := extractFirstString(depMap, "status")
+	due := extractFirstString(depMap, "due_date_or_milestone")
+
+	var meta []string
+	if depType != "" {
+		meta = append(meta, depType)
+	}
+	if status != "" {
+		meta = append(meta, fmt.Sprintf("Status: %s", status))
+	}
+	if due != "" {
+		meta = append(meta, fmt.Sprintf("Due: %s", due))
+	}
+
+	prefix := ""
+	if sourceTeam != "" || targetTeam != "" {
+		prefix = fmt.Sprintf("**%s -> %s**: ", sourceTeam, targetTeam)
+	}
+
+	if len(meta) > 0 {
+		buf.WriteString(fmt.Sprintf("- %s%s *(%s)*\n", prefix, depItem, strings.Join(meta, ", ")))
+		return
+	}
+	buf.WriteString(fmt.Sprintf("- %s%s\n", prefix, depItem))
+}
+
+func renderStakeholderTranslations(sb *strings.Builder, structMap map[string]interface{}) {
+	rawTrans, ok := structMap["stakeholder_translations"].(map[string]interface{})
+	if !ok || len(rawTrans) == 0 {
+		return
+	}
+
+	var buf strings.Builder
+	for _, role := range stakeholderTranslationRoles {
+		subMap, ok := rawTrans[role.key].(map[string]interface{})
+		if !ok || !hasNonEmptyTranslation(subMap) {
+			continue
+		}
+		writeStakeholderTranslationBlock(&buf, role.label, subMap)
+	}
+
+	if buf.Len() == 0 {
+		return
+	}
+
+	sb.WriteString("## Stakeholder Communication Translator\n\n")
+	sb.WriteString(buf.String())
+}
+
+func writeStakeholderTranslationBlock(buf *strings.Builder, label string, subMap map[string]interface{}) {
+	buf.WriteString(fmt.Sprintf("### %s\n", label))
+	if msg := extractFirstString(subMap, "key_message"); msg != "" {
+		buf.WriteString(fmt.Sprintf("- **Key Message**: %s\n", msg))
+	}
+	if impact := extractFirstString(subMap, "business_impact"); impact != "" {
+		buf.WriteString(fmt.Sprintf("- **Business Impact**: %s\n", impact))
+	}
+	if risks := extractFirstString(subMap, "risks_and_tradeoffs"); risks != "" {
+		buf.WriteString(fmt.Sprintf("- **Risks & Tradeoffs**: %s\n", risks))
+	}
+	if next := extractFirstString(subMap, "recommended_next_step"); next != "" {
+		buf.WriteString(fmt.Sprintf("- **Recommended Next Step**: %s\n", next))
+	}
+	buf.WriteString("\n")
 }

@@ -291,13 +291,23 @@ func RenderWorkspaceRAGPrompts(query string, matches []WorkspaceChunkView, catal
 
 // DefaultPromptForTemplate returns the fallback system prompt for a given template category key.
 func DefaultPromptForTemplate(categoryKey string) string {
+	const intelligenceSuffix = " Secara opsional, identifikasi ambiguity_alerts (kosongkan [] jika tidak ada ambiguitas nyata), cross_team_dependencies (kosongkan [] jika tidak ada dependensi lintas tim), dan stakeholder_translations (dev_to_pm, pm_to_executive, technical_to_business, atau custom_translation) bila relevan dengan konteks percakapan."
+
 	switch strings.ToUpper(categoryKey) {
 	case constants.TemplateKeyGeneral:
-		return "Sintesis percakapan umum/diskusi eksekutif ke dalam format Executive Memo terstruktur mencakup ringkasan eksekutif (executive_overview), sub pembahasan dan poin-poin kunci per topik (discussion_topics), isu-isu terbuka yang belum terselesaikan (open_points), tindakan lanjutan ber-PIC (action_items), serta kutipan dan poin kunci strategis."
+		return "Sintesis percakapan umum/diskusi eksekutif ke dalam format Executive Memo terstruktur mencakup ringkasan eksekutif (executive_overview), sub pembahasan dan poin-poin kunci per topik (discussion_topics), isu-isu terbuka yang belum terselesaikan (open_points), tindakan lanjutan ber-PIC (action_items), serta kutipan dan poin kunci strategis." + intelligenceSuffix
 	case constants.TemplateKeyMOM:
-		return "Analisis transkrip percakapan berikut ke format Minutes of Meeting (MOM) terstruktur dengan agenda, daftar hadir, sub pembahasan dan poin kunci per topik (discussion_topics), konsensus dan keputusan final (key_decisions), isu-isu terbuka (open_points/open_issues), tabel action items dengan properti task, pic, due_date, priority, definition_of_done, dan cost_of_inaction, dinamika rapat (meeting_dynamics) yang mencakup speaker_talk_time, consensus_score, dan sentiment_trajectory, serta perspektif pemangku kepentingan (stakeholder_perspectives) yang mencakup executive_brief, engineering_focus, dan product_delivery. Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema MOM."
+		return "Analisis transkrip percakapan berikut ke format Minutes of Meeting (MOM) terstruktur dengan agenda, daftar hadir, sub pembahasan dan poin kunci per topik (discussion_topics), konsensus dan keputusan final (key_decisions), isu-isu terbuka (open_points/open_issues), tabel action items dengan properti task, pic, due_date, priority, definition_of_done, dan cost_of_inaction, dinamika rapat (meeting_dynamics) yang mencakup speaker_talk_time, consensus_score, dan sentiment_trajectory, serta perspektif pemangku kepentingan (stakeholder_perspectives) yang mencakup executive_brief, engineering_focus, dan product_delivery. Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema MOM." + intelligenceSuffix
 	case constants.TemplateKeyTechReview:
-		return "Sintesis percakapan teknis arsitektur ke dalam format RFC/ADR mencakup konteks arsitektural (context), sub pembahasan teknis dan poin kunci per topik (discussion_topics), keputusan yang diadopsi vs ditolak, penilaian kebutuhan non-fungsional (nfr_assessment) mencakup keamanan, performa, dan reliabilitas, isu terbuka atau risiko yang masih menggantung (open_points), serta rencana aksi mitigasi teknis (action_items). Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema."
+		return "Sintesis percakapan teknis arsitektur ke dalam format RFC/ADR mencakup konteks arsitektural (context), sub pembahasan teknis dan poin kunci per topik (discussion_topics), keputusan yang diadopsi vs ditolak, penilaian kebutuhan non-fungsional (nfr_assessment) mencakup keamanan, performa, dan reliabilitas, isu terbuka atau risiko yang masih menggantung (open_points), serta rencana aksi mitigasi teknis (action_items). Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema." + intelligenceSuffix
+	case constants.TemplateKeyDailyStandup:
+		return "Rangkum pembaruan harian tim scrum ke format matriks individu (member_updates: yesterday, today, blockers), status kesehatan sprint (sprint_health), critical_blockers, dan parking_lot_discussions." + intelligenceSuffix
+	case constants.TemplateKeyOneOnOne:
+		return "Ekstraksi intisari percakapan 1-on-1 ke format terstruktur mencakup pulse check wellbeing (wellbeing_assessment), pencapaian kunci (key_wins), hambatan (blockers), feedback dua arah (feedback_exchanged), growth_notes, dan action commitments (commitments)." + intelligenceSuffix
+	case constants.TemplateKeySalesDiscovery:
+		return "Analisis percakapan sales discovery menggunakan framework MEDDPICC (meddpicc), pain_points beserta cost_of_inaction, desired_outcomes, objections, dan langkah tindak lanjut (next_steps)." + intelligenceSuffix
+	case constants.TemplateKeyResearchDeepdive:
+		return "Sintesis diskusi riset mendalam ke format terstruktur mencakup topik riset (research_topic), ringkasan abstrak (abstract_or_summary), hipotesis yang diuji (hypotheses_tested), metodologi dan temuan (methodology_and_findings), sub pembahasan (discussion_topics), isu terbuka (open_points), serta action_items." + intelligenceSuffix
 	case constants.TemplateKeyPodcast:
 		return "Analisis transkrip percakapan podcast atau talkshow berikut ke dalam format show notes terstruktur. Ekstraksi judul episode, profil tamu, ringkasan episode, pembahasan berdasarkan topik/bab (chapters) dengan perkiraan rentang timestamp, poin penting (key takeaways), kutipan berkesan (golden quotes), serta rekomendasi buku, artikel, atau tautan yang disebutkan."
 	case constants.TemplateKeyLecture:
@@ -313,12 +323,16 @@ var cachedSchemas = make(map[string]map[string]interface{})
 
 func init() {
 	schemaFiles := map[string]string{
-		constants.TemplateKeyGeneral:     "schemas/general.json",
-		constants.TemplateKeyMOM:         "schemas/mom.json",
-		constants.TemplateKeyTechReview:  "schemas/tech_review.json",
-		constants.TemplateKeyPodcast:     "schemas/podcast.json",
-		constants.TemplateKeyLecture:     "schemas/lecture.json",
-		constants.TemplateKeyMusicLyrics: "schemas/music_lyrics.json",
+		constants.TemplateKeyGeneral:          "schemas/general.json",
+		constants.TemplateKeyMOM:              "schemas/mom.json",
+		constants.TemplateKeyTechReview:       "schemas/tech_review.json",
+		constants.TemplateKeyDailyStandup:     "schemas/daily_standup.json",
+		constants.TemplateKeyOneOnOne:         "schemas/one_on_one.json",
+		constants.TemplateKeySalesDiscovery:   "schemas/sales_discovery.json",
+		constants.TemplateKeyResearchDeepdive: "schemas/research_deepdive.json",
+		constants.TemplateKeyPodcast:          "schemas/podcast.json",
+		constants.TemplateKeyLecture:          "schemas/lecture.json",
+		constants.TemplateKeyMusicLyrics:      "schemas/music_lyrics.json",
 	}
 	for key, filename := range schemaFiles {
 		raw, err := schemaFS.ReadFile(filename)

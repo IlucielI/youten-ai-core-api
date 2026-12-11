@@ -266,5 +266,108 @@ func TestAssembleStructuredMarkdown(t *testing.T) {
 			t.Errorf("expected no key takeaways header when all items are whitespace or nil, got:\n%s", res)
 		}
 	})
+
+	t.Run("renders ambiguity_alerts, cross_team_dependencies, and stakeholder_translations when populated", func(t *testing.T) {
+		data := map[string]interface{}{
+			"meeting_title":     "Cross-Team Architecture Sync",
+			"executive_summary": "Aligned on Q4 API rollout.",
+			"ambiguity_alerts": []interface{}{
+				map[string]interface{}{
+					"quote_or_topic":          "Launch by end of month",
+					"ambiguity_type":          "Vague Timeline",
+					"impact_risk":             "QA and Infra may not be ready",
+					"suggested_clarification": "Confirm exact cut-off date with PM",
+					"severity":                "HIGH",
+				},
+			},
+			"cross_team_dependencies": []interface{}{
+				map[string]interface{}{
+					"source_team":           "Backend",
+					"target_team":           "Infra",
+					"dependency_item":       "Provision pgvector cluster",
+					"dependency_type":       "Blocking",
+					"status":                "In Progress",
+					"due_date_or_milestone": "2026-12-18",
+				},
+			},
+			"stakeholder_translations": map[string]interface{}{
+				"dev_to_pm": map[string]interface{}{
+					"key_message":           "Schema migration requires 2-hour maintenance window",
+					"business_impact":       "Temporary read-only mode during cutover",
+					"risks_and_tradeoffs":   "Zero-downtime dual-write adds 2 weeks",
+					"recommended_next_step": "Schedule off-peak window with support",
+				},
+				"pm_to_executive": map[string]interface{}{
+					"key_message":           "Q4 launch remains on track",
+					"business_impact":       "Unlocks enterprise search tier",
+					"risks_and_tradeoffs":   "Minor maintenance window required",
+					"recommended_next_step": "Approve customer comms",
+				},
+			},
+		}
+
+		res := services.AssembleStructuredMarkdown(data, "fallback")
+		if !strings.Contains(res, "## Ambiguity Detector") {
+			t.Errorf("expected Ambiguity Detector heading, got:\n%s", res)
+		}
+		if !strings.Contains(res, "**[HIGH] Launch by end of month** *(Vague Timeline)*") {
+			t.Errorf("expected formatted ambiguity alert, got:\n%s", res)
+		}
+		if !strings.Contains(res, "## Cross-Team Dependency Mapper") {
+			t.Errorf("expected Cross-Team Dependency Mapper heading, got:\n%s", res)
+		}
+		if !strings.Contains(res, "**Backend -> Infra**: Provision pgvector cluster *(Blocking, Status: In Progress, Due: 2026-12-18)*") {
+			t.Errorf("expected formatted dependency item, got:\n%s", res)
+		}
+		if !strings.Contains(res, "## Stakeholder Communication Translator") {
+			t.Errorf("expected Stakeholder Communication Translator heading, got:\n%s", res)
+		}
+		if !strings.Contains(res, "### Dev to PM") || !strings.Contains(res, "### PM to Executive") {
+			t.Errorf("expected stakeholder translation subheadings, got:\n%s", res)
+		}
+	})
+
+	t.Run("omits intelligence sections when empty, nil, or malformed", func(t *testing.T) {
+		data := map[string]interface{}{
+			"executive_overview": "Clean meeting with no ambiguities or dependencies.",
+			"ambiguity_alerts":   []interface{}{},
+			"cross_team_dependencies": []interface{}{
+				nil,
+				map[string]interface{}{},
+			},
+			"stakeholder_translations": map[string]interface{}{
+				"dev_to_pm": map[string]interface{}{},
+			},
+		}
+
+		res := services.AssembleStructuredMarkdown(data, "fallback")
+		if strings.Contains(res, "## Ambiguity Detector") {
+			t.Errorf("should not render Ambiguity Detector when empty, got:\n%s", res)
+		}
+		if strings.Contains(res, "## Cross-Team Dependency Mapper") {
+			t.Errorf("should not render Cross-Team Dependency Mapper when empty/malformed, got:\n%s", res)
+		}
+		if strings.Contains(res, "## Stakeholder Communication Translator") {
+			t.Errorf("should not render Stakeholder Communication Translator when empty, got:\n%s", res)
+		}
+	})
+
+	t.Run("renders default heading when only stakeholder_translations is populated without title", func(t *testing.T) {
+		data := map[string]interface{}{
+			"stakeholder_translations": map[string]interface{}{
+				"technical_to_business": map[string]interface{}{
+					"key_message": "Latency reduced by 40%",
+				},
+			},
+		}
+
+		res := services.AssembleStructuredMarkdown(data, "fallback")
+		if !strings.Contains(res, "# Ringkasan Eksekutif") {
+			t.Errorf("expected # Ringkasan Eksekutif heading, got:\n%s", res)
+		}
+		if !strings.Contains(res, "## Stakeholder Communication Translator") {
+			t.Errorf("expected Stakeholder Communication Translator heading, got:\n%s", res)
+		}
+	})
 }
 

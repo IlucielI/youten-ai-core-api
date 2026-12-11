@@ -286,12 +286,18 @@ func TestTemplates_DefaultPromptForTemplate(t *testing.T) {
 		{"mom", "Minutes of Meeting (MOM)"},
 		{"TECH_REVIEW", "RFC/ADR"},
 		{"tech_review", "RFC/ADR"},
+		{"DAILY_STANDUP", "member_updates"},
+		{"daily_standup", "sprint_health"},
+		{"1_ON_1", "wellbeing_assessment"},
+		{"SALES_DISCOVERY", "MEDDPICC"},
+		{"RESEARCH_DEEPDIVE", "research_topic"},
 		{"PODCAST", "show notes terstruktur"},
 		{"podcast", "show notes terstruktur"},
 		{"LECTURE", "materi pembelajaran"},
 		{"lecture", "materi pembelajaran"},
 		{"MUSIC_LYRICS", "lirik musik"},
 		{"music_lyrics", "lirik musik"},
+		{"INTERVIEW", ""},
 		{"UNKNOWN", ""},
 	}
 
@@ -302,6 +308,26 @@ func TestTemplates_DefaultPromptForTemplate(t *testing.T) {
 				t.Errorf("DefaultPromptForTemplate(%q) = %q; expected to contain %q", tc.category, p, tc.expected)
 			}
 		})
+	}
+
+	meetingTemplates := []string{
+		"GENERAL", "MOM", "TECH_REVIEW", "DAILY_STANDUP", "1_ON_1", "SALES_DISCOVERY", "RESEARCH_DEEPDIVE",
+	}
+	for _, key := range meetingTemplates {
+		p := templates.DefaultPromptForTemplate(key)
+		for _, section := range []string{"ambiguity_alerts", "cross_team_dependencies", "stakeholder_translations"} {
+			if !strings.Contains(p, section) {
+				t.Errorf("DefaultPromptForTemplate(%q) missing intelligence section %q", key, section)
+			}
+		}
+	}
+
+	nonMeetingTemplates := []string{"PODCAST", "LECTURE", "MUSIC_LYRICS"}
+	for _, key := range nonMeetingTemplates {
+		p := templates.DefaultPromptForTemplate(key)
+		if strings.Contains(p, "ambiguity_alerts") || strings.Contains(p, "cross_team_dependencies") || strings.Contains(p, "stakeholder_translations") {
+			t.Errorf("DefaultPromptForTemplate(%q) should not contain meeting intelligence sections", key)
+		}
 	}
 }
 
@@ -317,13 +343,26 @@ func TestTemplates_DefaultSchemaForTemplate(t *testing.T) {
 		{"MOM", "open_points"},
 		{"TECH_REVIEW", "discussion_topics"},
 		{"TECH_REVIEW", "open_points"},
+		{"DAILY_STANDUP", "sprint_health"},
+		{"DAILY_STANDUP", "member_updates"},
+		{"DAILY_STANDUP", "critical_blockers"},
+		{"DAILY_STANDUP", "parking_lot_discussions"},
+		{"1_ON_1", "wellbeing_assessment"},
+		{"1_ON_1", "feedback_exchanged"},
+		{"1_ON_1", "commitments"},
+		{"SALES_DISCOVERY", "prospect_company"},
+		{"SALES_DISCOVERY", "meddpicc"},
+		{"SALES_DISCOVERY", "pain_points"},
+		{"RESEARCH_DEEPDIVE", "research_topic"},
+		{"RESEARCH_DEEPDIVE", "methodology_and_findings"},
+		{"RESEARCH_DEEPDIVE", "hypotheses_tested"},
 		{"PODCAST", "episode_title"},
 		{"LECTURE", "lecture_title"},
 		{"MUSIC_LYRICS", "song_title"},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.category, func(t *testing.T) {
+		t.Run(tc.category+"_"+tc.requiredProp, func(t *testing.T) {
 			schema := templates.DefaultSchemaForTemplate(tc.category)
 			if schema == nil {
 				t.Fatalf("expected non-nil schema for %s", tc.category)
@@ -334,6 +373,47 @@ func TestTemplates_DefaultSchemaForTemplate(t *testing.T) {
 			}
 			if _, exists := props[tc.requiredProp]; !exists {
 				t.Errorf("expected %s in properties for %s", tc.requiredProp, tc.category)
+			}
+		})
+	}
+
+	intelligenceProps := []string{"ambiguity_alerts", "cross_team_dependencies", "stakeholder_translations"}
+	meetingTemplates := []string{
+		"GENERAL", "MOM", "TECH_REVIEW", "DAILY_STANDUP", "1_ON_1", "SALES_DISCOVERY", "RESEARCH_DEEPDIVE",
+	}
+	for _, key := range meetingTemplates {
+		t.Run(key+"_intelligence_sections", func(t *testing.T) {
+			schema := templates.DefaultSchemaForTemplate(key)
+			if schema == nil {
+				t.Fatalf("expected non-nil schema for %s", key)
+			}
+			props := schema["properties"].(map[string]interface{})
+			for _, prop := range intelligenceProps {
+				if _, exists := props[prop]; !exists {
+					t.Errorf("expected optional intelligence property %s in %s", prop, key)
+				}
+			}
+			reqList, _ := schema["required"].([]interface{})
+			for _, req := range reqList {
+				reqStr, _ := req.(string)
+				for _, prop := range intelligenceProps {
+					if reqStr == prop {
+						t.Errorf("intelligence property %s must remain optional (not in required) for %s", prop, key)
+					}
+				}
+			}
+		})
+	}
+
+	nonMeetingTemplates := []string{"PODCAST", "LECTURE", "MUSIC_LYRICS"}
+	for _, key := range nonMeetingTemplates {
+		t.Run(key+"_no_intelligence_sections", func(t *testing.T) {
+			schema := templates.DefaultSchemaForTemplate(key)
+			props := schema["properties"].(map[string]interface{})
+			for _, prop := range intelligenceProps {
+				if _, exists := props[prop]; exists {
+					t.Errorf("non-meeting template %s should not contain %s", key, prop)
+				}
 			}
 		})
 	}

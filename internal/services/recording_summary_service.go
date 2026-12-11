@@ -250,6 +250,11 @@ func (s *Service) RegenerateSummary(ctx context.Context, id uuid.UUID, ownership
 		return nil, errors.New("llm returned nil structured response")
 	}
 
+	summaryModel := strings.TrimSpace(structuredRes.Model)
+	if summaryModel == "" {
+		summaryModel = s.cfg.LLMModel
+	}
+
 	// Record AI token usage for summary regeneration
 	s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
 		UserID:           rec.UserID,
@@ -257,7 +262,7 @@ func (s *Service) RegenerateSummary(ctx context.Context, id uuid.UUID, ownership
 		RecordingID:      &rec.ID,
 		ServiceType:      constants.AIServiceTypeLLMSummary.String(),
 		Provider:         s.cfg.LLMProvider,
-		ModelName:        s.cfg.LLMModel,
+		ModelName:        summaryModel,
 		PromptTokens:     structuredRes.Usage.PromptTokens,
 		CompletionTokens: structuredRes.Usage.CompletionTokens,
 		TotalTokens:      structuredRes.Usage.TotalTokens,
@@ -389,11 +394,15 @@ func (s *Service) generateStructuredSummary(
 		structuredRes, lastErr = s.llm.GenerateStructured(ctx, systemPrompt, userPrompt, schema)
 		if lastErr == nil && structuredRes != nil {
 			if recordingID != uuid.Nil {
+				summaryModel := strings.TrimSpace(structuredRes.Model)
+				if summaryModel == "" {
+					summaryModel = s.cfg.LLMModel
+				}
 				s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
 					RecordingID:      &recordingID,
 					ServiceType:      constants.AIServiceTypeLLMSummary.String(),
 					Provider:         s.cfg.LLMProvider,
-					ModelName:        s.cfg.LLMModel,
+					ModelName:        summaryModel,
 					PromptTokens:     structuredRes.Usage.PromptTokens,
 					CompletionTokens: structuredRes.Usage.CompletionTokens,
 					TotalTokens:      structuredRes.Usage.TotalTokens,

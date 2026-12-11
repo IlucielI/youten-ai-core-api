@@ -29,11 +29,41 @@ type omniRouteModelsListResponse struct {
 	Data []omniRouteModelMetadata `json:"data"`
 }
 
+// ModelLimitCheckResult captures the boot-time or on-demand limit detection outcome for a single model.
+type ModelLimitCheckResult struct {
+	Model  string
+	Limits dtos.ModelLimits
+	Err    error
+}
+
 // DetectModelLimits queries the OpenAI-compatible /models/{model} endpoint (with /models fallback)
 // to discover the active model's context_length, max_input_tokens, and max_output_tokens.
 func (o *OmniRouteLLM) DetectModelLimits(ctx context.Context) (dtos.ModelLimits, error) {
 	if o == nil {
 		return dtos.ModelLimits{}, fmt.Errorf("nil OmniRouteLLM adapter")
+	}
+
+	limits, err := o.DetectModelLimitsFor(ctx, o.model)
+	if err != nil {
+		return dtos.ModelLimits{}, err
+	}
+
+	o.limitsMu.Lock()
+	o.limits = limits
+	o.limitsMu.Unlock()
+	o.limitsLoaded.Store(true)
+
+	return limits, nil
+}
+
+// DetectModelLimitsFor queries /models/{model} (with /models fallback) for a specific model ID.
+func (o *OmniRouteLLM) DetectModelLimitsFor(ctx context.Context, model string) (dtos.ModelLimits, error) {
+	if o == nil {
+		return dtos.ModelLimits{}, fmt.Errorf("nil OmniRouteLLM adapter")
+	}
+	target := strings.TrimSpace(model)
+	if target == "" {
+		return dtos.ModelLimits{}, fmt.Errorf("empty model name")
 	}
 
 	reqCtx := ctx
@@ -43,25 +73,58 @@ func (o *OmniRouteLLM) DetectModelLimits(ctx context.Context) (dtos.ModelLimits,
 		defer cancel()
 	}
 
-	meta, err := o.fetchSingleModelMetadata(reqCtx, o.model)
+	meta, err := o.fetchSingleModelMetadata(reqCtx, target)
 	if err != nil {
-		meta, err = o.fetchModelFromCatalog(reqCtx, o.model)
+		meta, err = o.fetchModelFromCatalog(reqCtx, target)
 		if err != nil {
 			return dtos.ModelLimits{}, err
 		}
 	}
 
-	limits := normalizeModelLimits(o.model, meta)
+	limits := normalizeModelLimits(target, meta)
 	if limits.MaxInputTokens <= 0 {
-		return dtos.ModelLimits{}, fmt.Errorf("model %q returned no context_length or max_input_tokens", o.model)
+		return dtos.ModelLimits{}, fmt.Errorf("model %q returned no context_length or max_input_tokens", target)
+	}
+	return limits, nil
+}
+
+// DetectAllModelLimits checks the primary model and all configured fallback models (text & vision)
+// in order, caching the primary model's limits when detected.
+func (o *OmniRouteLLM) DetectAllModelLimits(ctx context.Context) []ModelLimitCheckResult {
+	if o == nil {
+		return nil
 	}
 
-	o.limitsMu.Lock()
-	o.limits = limits
-	o.limitsMu.Unlock()
-	o.limitsLoaded.Store(true)
+	candidates := []string{o.model}
+	candidates = append(candidates, o.fallbackModels...)
+	if o.visionModel != "" {
+		candidates = append(candidates, o.visionModel)
+	}
+	candidates = append(candidates, o.visionFallbackModels...)
 
-	return limits, nil
+	seen := make(map[string]bool, len(candidates))
+	var results []ModelLimitCheckResult
+	for _, candidate := range candidates {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+
+		var limits dtos.ModelLimits
+		var err error
+		if trimmed == o.model {
+			limits, err = o.DetectModelLimits(ctx)
+		} else {
+			limits, err = o.DetectModelLimitsFor(ctx, trimmed)
+		}
+		results = append(results, ModelLimitCheckResult{
+			Model:  trimmed,
+			Limits: limits,
+			Err:    err,
+		})
+	}
+	return results
 }
 
 // GetModelLimits returns cached model limits, lazily attempting detection if boot detection failed.

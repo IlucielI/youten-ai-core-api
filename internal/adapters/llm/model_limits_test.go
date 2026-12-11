@@ -140,3 +140,44 @@ func TestOmniRouteLLM_GetModelLimits_CooldownAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestOmniRouteLLM_DetectAllModelLimits(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models/cbai/deepseek-v4.1-flash":
+			_, _ = w.Write([]byte(`{"id":"cbai/deepseek-v4.1-flash","context_length":128000,"max_output_tokens":8192}`))
+		case "/v1/models/kr/glm-5":
+			_, _ = w.Write([]byte(`{"id":"kr/glm-5","context_length":200000,"max_output_tokens":16384}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := llm.NewOmniRoute(config.Config{
+		LLMBaseURL:              srv.URL + "/v1",
+		LLMModel:                "cbai/deepseek-v4.1-flash",
+		LLMFallbackModels:       []string{"kr/glm-5", "kr/glm-5"},
+		LLMVisionModel:          "kr/claude-sonnet-4.5",
+		LLMVisionFallbackModels: nil,
+	}, srv.Client())
+
+	results := adapter.DetectAllModelLimits(context.Background())
+	if len(results) != 3 {
+		t.Fatalf("expected 3 deduplicated model checks, got %d", len(results))
+	}
+	if results[0].Model != "cbai/deepseek-v4.1-flash" || results[0].Err != nil || results[0].Limits.ContextLength != 128000 {
+		t.Fatalf("unexpected primary result: %+v", results[0])
+	}
+	if results[1].Model != "kr/glm-5" || results[1].Err != nil || results[1].Limits.ContextLength != 200000 {
+		t.Fatalf("unexpected fallback result: %+v", results[1])
+	}
+	if results[2].Model != "kr/claude-sonnet-4.5" || results[2].Err == nil {
+		t.Fatalf("expected non-fatal error for missing vision model, got: %+v", results[2])
+	}
+	// Primary limits should also be cached on the adapter
+	cached := adapter.GetModelLimits(context.Background())
+	if cached.ContextLength != 128000 {
+		t.Fatalf("expected cached primary ContextLength 128000, got %d", cached.ContextLength)
+	}
+}
+

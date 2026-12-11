@@ -593,6 +593,165 @@ func TestOmniRouteLLM_VisionModelAndAdaptivePrompts(t *testing.T) {
 	}
 }
 
+func TestOmniRouteLLM_FallbackChain_NoRetryPerModel(t *testing.T) {
+	var requestedModels []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		model, _ := reqBody["model"].(string)
+		requestedModels = append(requestedModels, model)
+
+		switch model {
+		case "primary-model":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error": "rate_limit_exceeded"}`))
+		case "kr/glm-5":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer server.Close()
+
+	adapter := llm.NewOmniRoute(config.Config{
+		LLMBaseURL:        server.URL,
+		LLMModel:          "primary-model",
+		LLMFallbackModels: []string{"kr/glm-5", "kr/auto"},
+	})
+
+	res, err := adapter.GenerateStructured(context.Background(), "sys", "usr", nil)
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got error: %v", err)
+	}
+	if res.Model != "kr/glm-5" {
+		t.Errorf("expected actual model 'kr/glm-5', got %q", res.Model)
+	}
+	if len(requestedModels) != 2 || requestedModels[0] != "primary-model" || requestedModels[1] != "kr/glm-5" {
+		t.Fatalf("expected 1 attempt per model [primary-model, kr/glm-5], got %v", requestedModels)
+	}
+}
+
+func TestOmniRouteLLM_FallbackChain_NoFallbackOnPayloadTooLarge(t *testing.T) {
+	var requestedModels []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		model, _ := reqBody["model"].(string)
+		requestedModels = append(requestedModels, model)
+
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"context_length_exceeded"}`))
+	}))
+	defer server.Close()
+
+	adapter := llm.NewOmniRoute(config.Config{
+		LLMBaseURL:        server.URL,
+		LLMModel:          "primary-model",
+		LLMFallbackModels: []string{"kr/glm-5"},
+	})
+
+	_, err := adapter.GenerateChatResponse(context.Background(), "sys", []dtos.ChatMessageInput{{Role: "user", Content: "hi"}}, dtos.ChatOptions{})
+	if err == nil {
+		t.Fatal("expected error for payload too large")
+	}
+	if len(requestedModels) != 1 || requestedModels[0] != "primary-model" {
+		t.Fatalf("expected no fallback on payload too large, got %v", requestedModels)
+	}
+}
+
+func TestOmniRouteLLM_VisionFallbackSeparation(t *testing.T) {
+	var requestedModels []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		model, _ := reqBody["model"].(string)
+		requestedModels = append(requestedModels, model)
+
+		if model == "vision-primary" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{\"cue_type\":\"SLIDE\",\"title\":\"Deck\",\"extracted_text\":\"Hi\",\"visual_summary\":\"Slide\",\"confidence\":0.9}"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	adapter := llm.NewOmniRoute(config.Config{
+		LLMBaseURL:              server.URL,
+		LLMModel:                "text-primary",
+		LLMFallbackModels:       []string{"kr/glm-5"},
+		LLMVisionModel:          "vision-primary",
+		LLMVisionFallbackModels: []string{"kr/claude-sonnet-4.5"},
+	})
+
+	res, err := adapter.AnalyzeKeyframe(context.Background(), []byte("img"), "image/jpeg", "slide")
+	if err != nil {
+		t.Fatalf("expected vision fallback to succeed, got %v", err)
+	}
+	if res.Model != "kr/claude-sonnet-4.5" {
+		t.Errorf("expected vision fallback model 'kr/claude-sonnet-4.5', got %q", res.Model)
+	}
+	if len(requestedModels) != 2 || requestedModels[0] != "vision-primary" || requestedModels[1] != "kr/claude-sonnet-4.5" {
+		t.Fatalf("expected vision chain [vision-primary, kr/claude-sonnet-4.5], got %v", requestedModels)
+	}
+}
+
+func TestOmniRouteLLM_StreamChatResponse_FallbackChain(t *testing.T) {
+	var requestedModels []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		model, _ := reqBody["model"].(string)
+		requestedModels = append(requestedModels, model)
+
+		if model == "primary-model" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate_limit"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	adapter := llm.NewOmniRoute(config.Config{
+		LLMBaseURL:        server.URL,
+		LLMModel:          "primary-model",
+		LLMFallbackModels: []string{"kr/glm-5"},
+	})
+
+	ch, err := adapter.StreamChatResponse(context.Background(), "sys", []dtos.ChatMessageInput{{Role: "user", Content: "hi"}}, dtos.ChatOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error starting stream: %v", err)
+	}
+
+	var gotContent string
+	var gotModel string
+	for chunk := range ch {
+		if chunk.Err != nil {
+			t.Fatalf("unexpected stream error: %v", chunk.Err)
+		}
+		gotContent += chunk.Content
+		if chunk.Model != "" {
+			gotModel = chunk.Model
+		}
+	}
+	if gotContent != "Hello" {
+		t.Errorf("expected 'Hello', got %q", gotContent)
+	}
+	if gotModel != "kr/glm-5" {
+		t.Errorf("expected chunk model 'kr/glm-5', got %q", gotModel)
+	}
+	if len(requestedModels) != 2 || requestedModels[0] != "primary-model" || requestedModels[1] != "kr/glm-5" {
+		t.Fatalf("expected stream fallback chain [primary-model, kr/glm-5], got %v", requestedModels)
+	}
+}
+
 
 
 

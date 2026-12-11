@@ -110,12 +110,14 @@ type Config struct {
 	SMTPUseSSL    bool
 
 	// AI Services & OmniRoute Configuration
-	LLMAPIKey             string
-	LLMProvider           string
-	LLMBaseURL            string
-	LLMModel              string
-	LLMVisionModel        string
-	LLMTimeout            time.Duration
+	LLMAPIKey               string
+	LLMProvider             string
+	LLMBaseURL              string
+	LLMModel                string
+	LLMFallbackModels       []string
+	LLMVisionModel          string
+	LLMVisionFallbackModels []string
+	LLMTimeout              time.Duration
 	STTModel              string
 	STTDiarizeModel       string
 	EmbeddingModel        string
@@ -247,12 +249,14 @@ func Load() Config {
 		SMTPUseSSL:    getEnvBool("SMTP_USE_SSL", false),
 
 		// AI Services & OmniRoute settings
-		LLMAPIKey:             getEnv("LLM_API_KEY", ""),
-		LLMProvider:           getEnv("LLM_PROVIDER", "openai_compatible"),
-		LLMBaseURL:            getEnv("LLM_BASE_URL", "http://localhost:20128/v1"),
-		LLMModel:              getEnv("LLM_MODEL", "gpt-4o-mini"),
-		LLMVisionModel:        getEnv("LLM_VISION_MODEL", getEnv("LLM_MODEL", "gpt-4o-mini")),
-		LLMTimeout:            getEnvDuration("LLM_TIMEOUT", 5*time.Minute),
+		LLMAPIKey:               getEnv("LLM_API_KEY", ""),
+		LLMProvider:             getEnv("LLM_PROVIDER", "openai_compatible"),
+		LLMBaseURL:              getEnv("LLM_BASE_URL", "http://localhost:20128/v1"),
+		LLMModel:                getEnv("LLM_MODEL", "gpt-4o-mini"),
+		LLMFallbackModels:       getEnvSlice("LLM_FALLBACK_MODELS", nil),
+		LLMVisionModel:          getEnv("LLM_VISION_MODEL", getEnv("LLM_MODEL", "gpt-4o-mini")),
+		LLMVisionFallbackModels: getEnvSlice("LLM_VISION_FALLBACK_MODELS", nil),
+		LLMTimeout:              getEnvDuration("LLM_TIMEOUT", 5*time.Minute),
 		STTModel:              getEnv("STT_MODEL", "deepgram/nova-3"),
 		STTDiarizeModel:       getEnv("STT_DIARIZE_MODEL", "deepgram/nova-3"),
 		EmbeddingModel:        getEnv("EMBEDDING_MODEL", "cf/@cf/baai/bge-m3"),

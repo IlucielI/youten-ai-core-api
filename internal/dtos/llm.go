@@ -35,6 +35,7 @@ type ChatOptions struct {
 // StructuredResponse holds the structured JSON output and token usage from the LLM.
 type StructuredResponse struct {
 	RawJSON string   `json:"raw_json"`
+	Model   string   `json:"model,omitempty"`
 	Usage   LLMUsage `json:"usage"`
 }
 
@@ -43,6 +44,7 @@ type ChatResponse struct {
 	Content      string   `json:"content"`
 	Role         string   `json:"role"`
 	FinishReason string   `json:"finish_reason"`
+	Model        string   `json:"model,omitempty"`
 	Usage        LLMUsage `json:"usage"`
 }
 
@@ -50,6 +52,7 @@ type ChatResponse struct {
 type StreamChunk struct {
 	Content      string `json:"content"`
 	FinishReason string `json:"finish_reason,omitempty"`
+	Model        string `json:"model,omitempty"`
 	Err          error  `json:"-"`
 }
 

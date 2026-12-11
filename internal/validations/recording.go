@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
-	"github.com/go-ozzo/ozzo-validation/v4/is"
 
 	"code-base-golang/internal/dtos"
 )
@@ -18,22 +17,18 @@ func ValidatePresignUploadRequest(r *dtos.PresignUploadRequest) error {
 
 // ValidateUploadRecordingRequest validates an upload confirmation payload.
 func ValidateUploadRecordingRequest(r *dtos.UploadRecordingRequest) error {
-	return validation.ValidateStruct(r,
-		validation.Field(&r.Filename, validation.Required, validation.Length(1, 255)),
-		validation.Field(&r.Title, validation.Length(0, 255)),
-		validation.Field(&r.Template, validation.Length(0, 100)),
-		validation.Field(&r.Language, validation.Length(0, 50)),
-	)
+	if r == nil {
+		return validation.NewError("validation_required", "request payload cannot be nil")
+	}
+	return r.Validate()
 }
 
 // ValidateImportURLRequest validates a link-import payload.
 func ValidateImportURLRequest(r *dtos.ImportURLRequest) error {
-	return validation.ValidateStruct(r,
-		validation.Field(&r.URL, validation.Required, is.URL),
-		validation.Field(&r.Title, validation.Length(0, 255)),
-		validation.Field(&r.Template, validation.Length(0, 100)),
-		validation.Field(&r.Language, validation.Length(0, 50)),
-	)
+	if r == nil {
+		return validation.NewError("validation_required", "request payload cannot be nil")
+	}
+	return r.Validate()
 }
 
 // ValidateClaimRecordingRequest validates a single guest-recording claim payload.
@@ -89,10 +84,10 @@ func ValidateUpdateSpeakersRequest(r *dtos.UpdateSpeakersRequest) error {
 
 // ValidateRegenerateSummaryRequest validates a summary regeneration payload.
 func ValidateRegenerateSummaryRequest(r *dtos.RegenerateSummaryRequest) error {
-	return validation.ValidateStruct(r,
-		validation.Field(&r.TemplateCategory, validation.Length(0, 100)),
-		validation.Field(&r.CustomAngle, validation.NilOrNotEmpty, validation.Length(0, 2000)),
-	)
+	if r == nil {
+		return validation.NewError("validation_required", "request payload cannot be nil")
+	}
+	return r.Validate()
 }
 
 // ValidateCreateCommentRequest validates an inline comment creation payload.

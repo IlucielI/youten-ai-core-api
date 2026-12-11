@@ -1089,3 +1089,130 @@ func TestService_RegenerateSummary_AutoShrinkOnTooLongError(t *testing.T) {
 	}
 }
 
+func TestService_RegenerateSummary_OutputLanguageAndTargetAudience(t *testing.T) {
+	t.Run("auto output_language follows detected_language and passes target_audience", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		mock.MatchExpectationsInOrder(false)
+
+		ctx := context.Background()
+		recID := uuid.New()
+		guestToken := "guest-token-lang-audience-1"
+
+		var capturedPrompt string
+		mockLLM := &llm.MockLLM{
+			GenerateStructuredFunc: func(ctx context.Context, systemPrompt, userPrompt string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+				capturedPrompt = userPrompt
+				return &dtos.StructuredResponse{
+					RawJSON: `{"executive_summary": "Regenerated summary", "action_items": []}`,
+				}, nil
+			},
+		}
+		svc.SetLLM(mockLLM)
+
+		mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+			WithArgs(recID, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "status", "detected_language", "output_language", "selected_template"}).
+				AddRow(recID, guestToken, models.RecordingStatusCompleted, "ja", "id", "GENERAL"))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "summaries" WHERE recording_id = \$1`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1 ORDER BY sequence_order ASC`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "speaker_name", "text", "start_time", "end_time"}).
+				AddRow(uuid.New(), recID, "Speaker 1", "Konnichiwa", 0.0, 5.0))
+		mock.ExpectQuery(`SELECT \* FROM "templates" WHERE category_key = \$1 AND is_active = TRUE.*LIMIT \$2`).
+			WithArgs("GENERAL", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "category_key", "prompt", "output_schema"}).
+				AddRow(uuid.New(), "GENERAL", "General prompt", "{}"))
+		mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "summaries" WHERE recording_id = \$1`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`SELECT COALESCE\(MAX\(version\), 0\) FROM "summaries" WHERE recording_id = \$1`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(1))
+		mock.ExpectExec(`UPDATE "summaries" SET "is_active"=\$1,"updated_at"=\$2 WHERE recording_id = \$3`).
+			WithArgs(false, sqlmock.AnyArg(), recID).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(`INSERT INTO "summaries"`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
+		mock.ExpectCommit()
+
+		_, err := svc.RegenerateSummary(ctx, recID, guestToken, dtos.RegenerateSummaryRequest{
+			OutputLanguage: constants.LanguageAuto,
+			TargetAudience: constants.TargetAudiencePMToExecutive,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(capturedPrompt, "in ja:") || !strings.Contains(capturedPrompt, "Target Audience: pm_to_executive") {
+			t.Errorf("prompt mismatch: %s", capturedPrompt)
+		}
+	})
+
+	t.Run("explicit output_language overrides detected_language and passes custom target_audience", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		mock.MatchExpectationsInOrder(false)
+
+		ctx := context.Background()
+		recID := uuid.New()
+		guestToken := "guest-token-lang-audience-2"
+
+		var capturedPrompt string
+		mockLLM := &llm.MockLLM{
+			GenerateStructuredFunc: func(ctx context.Context, systemPrompt, userPrompt string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+				capturedPrompt = userPrompt
+				return &dtos.StructuredResponse{
+					RawJSON: `{"executive_summary": "Regenerated summary", "action_items": []}`,
+				}, nil
+			},
+		}
+		svc.SetLLM(mockLLM)
+
+		mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+			WithArgs(recID, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "status", "detected_language", "output_language", "selected_template"}).
+				AddRow(recID, guestToken, models.RecordingStatusCompleted, "ja", "id", "GENERAL"))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "summaries" WHERE recording_id = \$1`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+		mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1 ORDER BY sequence_order ASC`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "speaker_name", "text", "start_time", "end_time"}).
+				AddRow(uuid.New(), recID, "Speaker 1", "Konnichiwa", 0.0, 5.0))
+		mock.ExpectQuery(`SELECT \* FROM "templates" WHERE category_key = \$1 AND is_active = TRUE.*LIMIT \$2`).
+			WithArgs("GENERAL", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "category_key", "prompt", "output_schema"}).
+				AddRow(uuid.New(), "GENERAL", "General prompt", "{}"))
+		mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "summaries" WHERE recording_id = \$1`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+		mock.ExpectQuery(`SELECT COALESCE\(MAX\(version\), 0\) FROM "summaries" WHERE recording_id = \$1`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(2))
+		mock.ExpectExec(`UPDATE "summaries" SET "is_active"=\$1,"updated_at"=\$2 WHERE recording_id = \$3`).
+			WithArgs(false, sqlmock.AnyArg(), recID).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(`INSERT INTO "summaries"`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
+		mock.ExpectCommit()
+
+		_, err := svc.RegenerateSummary(ctx, recID, guestToken, dtos.RegenerateSummaryRequest{
+			OutputLanguage: "en",
+			TargetAudience: "Board of Directors",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(capturedPrompt, "in en:") || !strings.Contains(capturedPrompt, "Target Audience: Board of Directors") {
+			t.Errorf("prompt mismatch: %s", capturedPrompt)
+		}
+	})
+}

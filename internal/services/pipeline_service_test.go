@@ -1166,3 +1166,149 @@ func TestProcessImport_VideoMediaLinkExtractor_UploadsKeyframes(t *testing.T) {
 	}
 }
 
+func TestPipelineService_ProcessTranscription_AutoLanguageDecoupledFromOutputLanguage(t *testing.T) {
+	svc, mock, pub, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+	mock.MatchExpectationsInOrder(false)
+
+	recID := uuid.New()
+	audioPath := "recordings/" + recID.String() + "/audio.mp3"
+
+	var capturedSTTLang string
+	svc.WithSTT(&stt.MockSTT{
+		TranscribeFunc: func(ctx context.Context, reader io.Reader, filename string, opts dtos.STTOptions) (*dtos.TranscriptionResult, error) {
+			capturedSTTLang = opts.Language
+			return &dtos.TranscriptionResult{
+				Text:     "Konnichiwa minasan",
+				Language: "ja",
+				Duration: 12.0,
+				Segments: []dtos.SegmentResult{
+					{Start: 0.0, End: 5.0, Text: "Konnichiwa minasan"},
+				},
+			}, nil
+		},
+	})
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "audio_url", "status", "output_language"}).
+			AddRow(recID, "Global Sync", audioPath, models.RecordingStatusExtracting, "en"))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusTranscribing, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	// DeleteTranscriptSegmentsByRecordingID + CreateTranscriptSegments
+	mock.ExpectBegin()
+	mock.ExpectExec(`DELETE FROM "transcript_segments" WHERE recording_id = \$1`).
+		WithArgs(recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "transcript_segments"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uuid.New()))
+	mock.ExpectCommit()
+
+	// UpdateRecordingDurationAndLanguage with detected "ja"
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .*`).
+		WithArgs("ja", 12.0, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	p := queue.RecordingPipelinePayload{
+		RecordingID:    recID,
+		AudioPath:      audioPath,
+		Language:       "en",
+		SourceLanguage: constants.LanguageAuto,
+		TargetAudience: constants.TargetAudienceDevToPM,
+	}
+	if err := svc.ProcessTranscription(context.Background(), p); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if capturedSTTLang != "" {
+		t.Errorf("expected STT language to be empty for auto-detect (not overridden by output_language 'en'), got %q", capturedSTTLang)
+	}
+	if len(pub.publishedTopics) != 1 || pub.publishedTopics[0] != constants.TopicRecordingVisual {
+		t.Errorf("expected visual stage topic published, got %v", pub.publishedTopics)
+	}
+}
+
+func TestPipelineService_ProcessSummarization_AutoOutputFollowsDetectedLanguageAndTargetAudience(t *testing.T) {
+	svc, mock, _, cleanup := setupTestPipelineService(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "selected_template", "output_language", "detected_language", "status"}).
+			AddRow(recID, constants.TemplateKeyGeneral, constants.LanguageAuto, "ja", models.RecordingStatusTranscribing))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusSummarizing, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	mock.ExpectQuery(`SELECT \* FROM "templates" WHERE category_key = \$1.*`).
+		WithArgs(constants.TemplateKeyGeneral, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectQuery(`SELECT \* FROM "templates" WHERE category_key = \$1.*`).
+		WithArgs(constants.TemplateKeyGeneral, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "speaker_name", "text", "start_time", "end_time"}).
+			AddRow(uuid.New(), recID, "Speaker 0", "Konnichiwa", 0.0, 4.0))
+
+	mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	var capturedUserPrompt string
+	svc.SetLLM(&llm.MockLLM{
+		GenerateStructuredFunc: func(ctx context.Context, systemPrompt, userContent string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+			capturedUserPrompt = userContent
+			return &dtos.StructuredResponse{
+				RawJSON: `{"executive_summary":"Summary in Japanese"}`,
+			}, nil
+		},
+	})
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "summaries" SET .*`).
+		WithArgs(false, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "summaries"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id"}).AddRow(uuid.New(), recID))
+	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id = \$1.*`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	err := svc.ProcessSummarization(context.Background(), queue.RecordingPipelinePayload{
+		RecordingID:    recID,
+		Language:       constants.LanguageAuto,
+		TargetAudience: constants.TargetAudienceDevToPM,
+	})
+	if err != nil {
+		t.Fatalf("expected summarization to succeed, got: %v", err)
+	}
+	if !strings.Contains(capturedUserPrompt, "in ja:") {
+		t.Errorf("expected prompt to use detected language 'ja', got: %s", capturedUserPrompt)
+	}
+	if !strings.Contains(capturedUserPrompt, "Target Audience: dev_to_pm") {
+		t.Errorf("expected prompt to include Target Audience dev_to_pm, got: %s", capturedUserPrompt)
+	}
+}

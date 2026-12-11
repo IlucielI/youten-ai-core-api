@@ -3,6 +3,10 @@ Please summarize the following meeting transcript in {{.Language}}:
 {{- else}}
 Please summarize the following meeting transcript in the primary language used by the speakers:
 {{- end}}
+{{- if .TargetAudience}}
+
+Target Audience: {{.TargetAudience}}
+{{- end}}
 {{- if .CustomAngle}}
 
 Focus Angle: {{.CustomAngle}}

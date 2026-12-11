@@ -6,7 +6,11 @@ import (
 	"strings"
 	"time"
 
+	validation "github.com/go-ozzo/ozzo-validation/v4"
+	"github.com/go-ozzo/ozzo-validation/v4/is"
 	"github.com/google/uuid"
+
+	"code-base-golang/internal/constants"
 )
 
 // SupportedMIMETypes enumerates the allowed audio and video MIME formats.
@@ -67,12 +71,42 @@ type PresignUploadResponse struct {
 
 // UploadRecordingRequest carries metadata sent by the client after uploading directly to S3.
 type UploadRecordingRequest struct {
-	Filename      string `form:"filename" json:"filename"`
-	ObjectKey     string `form:"object_key" json:"object_key"`
-	Title         string `form:"title" json:"title"`
-	Template      string `form:"template" json:"template"`
-	Language      string `form:"language" json:"language"`
-	FileSizeBytes int64  `form:"file_size_bytes" json:"file_size_bytes"`
+	Filename       string `form:"filename" json:"filename"`
+	ObjectKey      string `form:"object_key" json:"object_key"`
+	Title          string `form:"title" json:"title"`
+	Template       string `form:"template" json:"template"`
+	Language       string `form:"language" json:"language"`
+	SourceLanguage string `form:"source_language" json:"source_language"`
+	OutputLanguage string `form:"output_language" json:"output_language"`
+	TargetAudience string `form:"target_audience" json:"target_audience"`
+	FileSizeBytes  int64  `form:"file_size_bytes" json:"file_size_bytes"`
+}
+
+// SetDefaults populates default language routing values when omitted.
+func (r *UploadRecordingRequest) SetDefaults() {
+	if strings.TrimSpace(r.SourceLanguage) == "" {
+		r.SourceLanguage = constants.LanguageAuto
+	}
+	if strings.TrimSpace(r.OutputLanguage) == "" {
+		if strings.TrimSpace(r.Language) != "" {
+			r.OutputLanguage = strings.TrimSpace(r.Language)
+		} else {
+			r.OutputLanguage = constants.LanguageAuto
+		}
+	}
+}
+
+// Validate validates upload confirmation metadata and language/audience options.
+func (r UploadRecordingRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.Filename, validation.Required, validation.Length(1, 255)),
+		validation.Field(&r.Title, validation.Length(0, 255)),
+		validation.Field(&r.Template, validation.Length(0, 100)),
+		validation.Field(&r.Language, validation.Length(0, 50)),
+		validation.Field(&r.SourceLanguage, validation.Length(0, 50)),
+		validation.Field(&r.OutputLanguage, validation.Length(0, 50)),
+		validation.Field(&r.TargetAudience, validation.Length(0, 200)),
+	)
 }
 
 // RecordingUploadResponse represents the response payload returned after successful ingestion.
@@ -91,10 +125,40 @@ type RecordingUploadResponse struct {
 
 // ImportURLRequest carries target URL and parameters for link import media ingestion.
 type ImportURLRequest struct {
-	URL      string `form:"url" json:"url"`
-	Title    string `form:"title" json:"title"`
-	Template string `form:"template" json:"template"`
-	Language string `form:"language" json:"language"`
+	URL            string `form:"url" json:"url"`
+	Title          string `form:"title" json:"title"`
+	Template       string `form:"template" json:"template"`
+	Language       string `form:"language" json:"language"`
+	SourceLanguage string `form:"source_language" json:"source_language"`
+	OutputLanguage string `form:"output_language" json:"output_language"`
+	TargetAudience string `form:"target_audience" json:"target_audience"`
+}
+
+// SetDefaults populates default language routing values when omitted.
+func (r *ImportURLRequest) SetDefaults() {
+	if strings.TrimSpace(r.SourceLanguage) == "" {
+		r.SourceLanguage = constants.LanguageAuto
+	}
+	if strings.TrimSpace(r.OutputLanguage) == "" {
+		if strings.TrimSpace(r.Language) != "" {
+			r.OutputLanguage = strings.TrimSpace(r.Language)
+		} else {
+			r.OutputLanguage = constants.LanguageAuto
+		}
+	}
+}
+
+// Validate validates link-import URL and metadata options.
+func (r ImportURLRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.URL, validation.Required, is.URL),
+		validation.Field(&r.Title, validation.Length(0, 255)),
+		validation.Field(&r.Template, validation.Length(0, 100)),
+		validation.Field(&r.Language, validation.Length(0, 50)),
+		validation.Field(&r.SourceLanguage, validation.Length(0, 50)),
+		validation.Field(&r.OutputLanguage, validation.Length(0, 50)),
+		validation.Field(&r.TargetAudience, validation.Length(0, 200)),
+	)
 }
 
 // GetRecordingDetailQuery captures optional client query parameters when requesting recording detail.
@@ -340,11 +404,25 @@ type UpdateTranscriptSegmentRequest struct {
 	OwnershipToken string  `json:"ownership_token,omitempty"`
 }
 
-// RegenerateSummaryRequest defines payload for regenerating a recording's summary with an optional template category and custom angle.
+// RegenerateSummaryRequest defines payload for regenerating a recording's summary with optional template, language, audience, and custom angle.
 type RegenerateSummaryRequest struct {
 	TemplateCategory string  `json:"template_category,omitempty"`
 	CustomAngle      *string `json:"custom_angle,omitempty"`
+	OutputLanguage   string  `json:"output_language,omitempty"`
+	Language         string  `json:"language,omitempty"`
+	TargetAudience   string  `json:"target_audience,omitempty"`
 	OwnershipToken   string  `json:"ownership_token,omitempty"`
+}
+
+// Validate validates summary regeneration options.
+func (r RegenerateSummaryRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.TemplateCategory, validation.Length(0, 100)),
+		validation.Field(&r.CustomAngle, validation.NilOrNotEmpty, validation.Length(0, 2000)),
+		validation.Field(&r.OutputLanguage, validation.Length(0, 50)),
+		validation.Field(&r.Language, validation.Length(0, 50)),
+		validation.Field(&r.TargetAudience, validation.Length(0, 200)),
+	)
 }
 
 // SummaryVersionResponse represents a summary version returned after generation or listing.
@@ -450,5 +528,3 @@ type MoveRecordingRequest struct {
 	FolderID    *uuid.UUID `json:"folder_id"`
 	WorkspaceID *uuid.UUID `json:"workspace_id,omitempty"`
 }
-
-

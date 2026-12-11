@@ -1,9 +1,11 @@
 package dtos_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 )
 
@@ -395,5 +397,94 @@ func TestRecordingDTO_Analytics_Structure(t *testing.T) {
 	}
 	if len(analytics.Speakers) != 1 || analytics.Speakers[0].Name != "Alice" {
 		t.Errorf("unexpected speakers: %+v", analytics.Speakers)
+	}
+}
+
+func TestUploadRecordingRequest_SetDefaults_And_Validate(t *testing.T) {
+	req := dtos.UploadRecordingRequest{
+		Filename: "meeting.mp3",
+	}
+	req.SetDefaults()
+	if req.SourceLanguage != constants.LanguageAuto {
+		t.Errorf("expected default SourceLanguage %q, got %q", constants.LanguageAuto, req.SourceLanguage)
+	}
+	if req.OutputLanguage != constants.LanguageAuto {
+		t.Errorf("expected default OutputLanguage %q, got %q", constants.LanguageAuto, req.OutputLanguage)
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("expected valid upload request, got error: %v", err)
+	}
+
+	legacyReq := dtos.UploadRecordingRequest{
+		Filename: "meeting.mp3",
+		Language: "en",
+	}
+	legacyReq.SetDefaults()
+	if legacyReq.OutputLanguage != "en" {
+		t.Errorf("expected OutputLanguage to inherit legacy Language 'en', got %q", legacyReq.OutputLanguage)
+	}
+
+	invalidAudience := dtos.UploadRecordingRequest{
+		Filename:       "meeting.mp3",
+		TargetAudience: strings.Repeat("a", 201),
+	}
+	if err := invalidAudience.Validate(); err == nil {
+		t.Error("expected validation error for TargetAudience exceeding 200 chars")
+	}
+
+	invalidSourceLang := dtos.UploadRecordingRequest{
+		Filename:       "meeting.mp3",
+		SourceLanguage: strings.Repeat("x", 51),
+	}
+	if err := invalidSourceLang.Validate(); err == nil {
+		t.Error("expected validation error for SourceLanguage exceeding 50 chars")
+	}
+}
+
+func TestImportURLRequest_SetDefaults_And_Validate(t *testing.T) {
+	req := dtos.ImportURLRequest{
+		URL:            "https://example.com/meeting.mp4",
+		TargetAudience: constants.TargetAudiencePMToExecutive,
+	}
+	req.SetDefaults()
+	if req.SourceLanguage != constants.LanguageAuto || req.OutputLanguage != constants.LanguageAuto {
+		t.Errorf("expected auto defaults, got source=%q output=%q", req.SourceLanguage, req.OutputLanguage)
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("expected valid import request, got error: %v", err)
+	}
+
+	invalidReq := dtos.ImportURLRequest{
+		URL:            "https://example.com/meeting.mp4",
+		OutputLanguage: strings.Repeat("y", 51),
+	}
+	if err := invalidReq.Validate(); err == nil {
+		t.Error("expected validation error for OutputLanguage exceeding 50 chars")
+	}
+}
+
+func TestRegenerateSummaryRequest_Validate(t *testing.T) {
+	validReq := dtos.RegenerateSummaryRequest{
+		TemplateCategory: constants.TemplateKeyTechReview,
+		OutputLanguage:   "en",
+		TargetAudience:   constants.TargetAudienceDevToPM,
+	}
+	if err := validReq.Validate(); err != nil {
+		t.Fatalf("expected valid regenerate request, got error: %v", err)
+	}
+
+	customAudienceReq := dtos.RegenerateSummaryRequest{
+		OutputLanguage: constants.LanguageAuto,
+		TargetAudience: "Board of Directors",
+	}
+	if err := customAudienceReq.Validate(); err != nil {
+		t.Fatalf("expected valid custom audience regenerate request, got error: %v", err)
+	}
+
+	tooLongAudience := dtos.RegenerateSummaryRequest{
+		TargetAudience: strings.Repeat("z", 201),
+	}
+	if err := tooLongAudience.Validate(); err == nil {
+		t.Error("expected validation error for TargetAudience exceeding 200 chars")
 	}
 }

@@ -26,9 +26,9 @@ import (
 	"code-base-golang/internal/pkg/ctxmeta"
 	"code-base-golang/internal/pkg/jsonutil"
 	"code-base-golang/internal/pkg/ssrf"
-	"code-base-golang/internal/queue"
 	"code-base-golang/internal/pkg/strutil"
 	"code-base-golang/internal/pkg/sttalign"
+	"code-base-golang/internal/queue"
 	"code-base-golang/internal/sse"
 	"code-base-golang/internal/templates"
 )
@@ -292,6 +292,38 @@ const defaultASRPromptVocabularyEN = "Technology meeting, software engineering, 
 	"PR, MR, Merge Request, Pull Request, SDK, API, endpoint, front-end, back-end, iOS, Android, GA4, Google Analytics, Firebase, BigQuery, " +
 	"JSON, HTTP, Notion, Jira, Slack, CI/CD, staging, production, Telkomsel, NBS, bug, issue, blocker, PIC."
 
+func resolveSTTSourceLanguage(p queue.RecordingPipelinePayload, recording *models.Recording) string {
+	src := strings.TrimSpace(p.SourceLanguage)
+	if src != "" && !strings.EqualFold(src, constants.LanguageAuto) {
+		return src
+	}
+	if recording != nil && recording.DetectedLanguage != nil {
+		detected := strings.TrimSpace(*recording.DetectedLanguage)
+		if detected != "" && !strings.EqualFold(detected, constants.LanguageAuto) {
+			return detected
+		}
+	}
+	return ""
+}
+
+func resolveSummaryOutputLanguage(outputLang string, detectedLang *string, fallbackLang string) string {
+	trimmed := strings.TrimSpace(outputLang)
+	if trimmed != "" && !strings.EqualFold(trimmed, constants.LanguageAuto) {
+		return trimmed
+	}
+	if detectedLang != nil {
+		detected := strings.TrimSpace(*detectedLang)
+		if detected != "" && !strings.EqualFold(detected, constants.LanguageAuto) {
+			return detected
+		}
+	}
+	fb := strings.TrimSpace(fallbackLang)
+	if fb != "" && !strings.EqualFold(fb, constants.LanguageAuto) {
+		return fb
+	}
+	return constants.DefaultOutputLanguage
+}
+
 func buildContextualSTTPrompt(title string, lang string) string {
 	var sb strings.Builder
 	cleanTitle := strings.TrimSpace(title)
@@ -352,15 +384,7 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 		return errors.New(errMsg)
 	}
 
-	sttLang := ""
-	if recording.OutputLanguage != "" && strings.ToLower(recording.OutputLanguage) != "auto" {
-		sttLang = recording.OutputLanguage
-	} else if recording.DetectedLanguage != nil && *recording.DetectedLanguage != "" && strings.ToLower(*recording.DetectedLanguage) != "auto" {
-		sttLang = *recording.DetectedLanguage
-	}
-	if sttLang == "" || strings.ToLower(sttLang) == "auto" {
-		sttLang = "id"
-	}
+	sttLang := resolveSTTSourceLanguage(p, recording)
 
 	heartbeatStop := make(chan struct{})
 	heartbeatDone := make(chan struct{})
@@ -496,10 +520,10 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 	rawLang := strings.TrimSpace(sttResult.Language)
 	detectedLang := strutil.NormalizeLanguageCode(rawLang, "")
 	if detectedLang == "" {
-		detectedLang = strutil.DetectLanguage(sttResult.Text, "id")
+		detectedLang = strutil.DetectLanguage(sttResult.Text, constants.DefaultOutputLanguage)
 	}
 	if detectedLang == "" {
-		detectedLang = "id"
+		detectedLang = constants.DefaultOutputLanguage
 	}
 
 	if err := s.repo.UpdateRecordingDurationAndLanguage(ctx, recording.ID, durationToSave, detectedLang); err != nil {
@@ -620,16 +644,8 @@ func (s *Service) ProcessSummarization(ctx context.Context, p queue.RecordingPip
 		systemPrompt = defPrompt
 	}
 
-	targetLang := recording.OutputLanguage
-	if targetLang == "" || strings.ToLower(targetLang) == "auto" {
-		if recording.DetectedLanguage != nil && *recording.DetectedLanguage != "" {
-			targetLang = *recording.DetectedLanguage
-		} else if p.Language != "" && strings.ToLower(p.Language) != "auto" {
-			targetLang = p.Language
-		} else {
-			targetLang = "id"
-		}
-	}
+	targetLang := resolveSummaryOutputLanguage(recording.OutputLanguage, recording.DetectedLanguage, p.Language)
+	targetAudience := strings.TrimSpace(p.TargetAudience)
 
 	var visualCueViews []templates.VisualCueView
 	for _, kf := range keyframes {
@@ -662,6 +678,7 @@ func (s *Service) ProcessSummarization(ctx context.Context, p queue.RecordingPip
 		transcriptBody,
 		targetLang,
 		"",
+		targetAudience,
 		visualCueViews,
 		schema,
 	)
@@ -1263,11 +1280,11 @@ func (s *Service) publishCustomProgress(recordingID uuid.UUID, status, stage str
 		return
 	}
 	s.sseHub.Publish(recordingID, sse.ProgressEvent{
-		RecordingID:  recordingID.String(),
-		Status:       status,
-		Stage:        stage,
-		Progress:     progress,
-		UpdatedAt:    time.Now().UTC(),
+		RecordingID: recordingID.String(),
+		Status:      status,
+		Stage:       stage,
+		Progress:    progress,
+		UpdatedAt:   time.Now().UTC(),
 	})
 }
 
@@ -1700,7 +1717,9 @@ type diarizeChunkJob struct {
 // Pre-pass: Acoustic temporal alignment and speaker-turn splitting.
 // Pass 1: Global Speaker Roster Discovery across acoustic and textual dialogue.
 // Pass 2: Concurrent bounded worker-pool chunk consensus with locked roster, timestamp-aligned acoustic slicing,
-//         and post-chunk systematic inversion detection.
+//
+//	and post-chunk systematic inversion detection.
+//
 // Pass 3: Post-processing ghost speaker pruning, canonical name propagation, and role consistency.
 func (s *Service) diarizeAndCorrectSegmentsWithLLM(ctx context.Context, segments []dtos.SegmentResult, extra ...interface{}) []dtos.SegmentResult {
 	if len(segments) == 0 {
@@ -2276,6 +2295,7 @@ func mergeWordsJSON(w1, w2 json.RawMessage) json.RawMessage {
 	}
 	return json.RawMessage(res)
 }
+
 // resolveSourceURL attempts to extract the original source URL for a LINK recording
 // from its AnalyticsData or heuristically recovers it from the media ID encoded in OriginalFilename.
 func resolveSourceURL(rec *models.Recording) string {

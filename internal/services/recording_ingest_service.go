@@ -88,10 +88,7 @@ func (s *Service) UploadRecording(
 	if template == "" {
 		template = constants.TemplateKeyGeneral
 	}
-	language := strings.TrimSpace(req.Language)
-	if language == "" {
-		language = "auto"
-	}
+	sourceLanguage, language, targetAudience := resolveIngestRoutingOptions(req.SourceLanguage, req.OutputLanguage, req.Language, req.TargetAudience)
 
 	ownershipToken, err := resolveOwnershipToken(ctx)
 	if err != nil {
@@ -142,11 +139,13 @@ func (s *Service) UploadRecording(
 	// Publish background extraction event
 	if s.publisher != nil {
 		eventPayload := queue.RecordingPipelinePayload{
-			RecordingID: rec.ID,
-			SourcePath:  objectKey,
-			Template:    rec.SelectedTemplate,
-			Language:    rec.OutputLanguage,
-			Stage:       models.RecordingStatusExtracting,
+			RecordingID:    rec.ID,
+			SourcePath:     objectKey,
+			Template:       rec.SelectedTemplate,
+			Language:       rec.OutputLanguage,
+			SourceLanguage: sourceLanguage,
+			TargetAudience: targetAudience,
+			Stage:          models.RecordingStatusExtracting,
 		}
 		if err := s.publisher.Publish(ctx, constants.TopicRecordingUploaded, eventPayload); err != nil {
 			return nil, fmt.Errorf("failed to publish recording event: %w", err)
@@ -267,10 +266,7 @@ func (s *Service) ImportRecordingFromURL(
 		if template == "" {
 			template = constants.TemplateKeyGeneral
 		}
-		language := strings.TrimSpace(req.Language)
-		if language == "" {
-			language = "auto"
-		}
+		sourceLanguage, language, targetAudience := resolveIngestRoutingOptions(req.SourceLanguage, req.OutputLanguage, req.Language, req.TargetAudience)
 
 		ownershipToken, err := resolveOwnershipToken(ctx)
 		if err != nil {
@@ -316,12 +312,14 @@ func (s *Service) ImportRecordingFromURL(
 
 		if s.publisher != nil {
 			importPayload := queue.RecordingPipelinePayload{
-				RecordingID: rec.ID,
-				URL:         canonicalURL,
-				Template:    rec.SelectedTemplate,
-				Language:    rec.OutputLanguage,
-				Stage:       models.RecordingStatusQueued,
-				Status:      models.RecordingStatusQueued,
+				RecordingID:    rec.ID,
+				URL:            canonicalURL,
+				Template:       rec.SelectedTemplate,
+				Language:       rec.OutputLanguage,
+				SourceLanguage: sourceLanguage,
+				TargetAudience: targetAudience,
+				Stage:          models.RecordingStatusQueued,
+				Status:         models.RecordingStatusQueued,
 			}
 			if err := s.publisher.Publish(ctx, constants.TopicRecordingImport, importPayload); err != nil {
 				// Compensating transaction: purge un-queued recording if publish fails
@@ -425,10 +423,7 @@ func (s *Service) ImportRecordingFromURL(
 	if template == "" {
 		template = constants.TemplateKeyGeneral
 	}
-	language := strings.TrimSpace(req.Language)
-	if language == "" {
-		language = "auto"
-	}
+	sourceLanguage, language, targetAudience := resolveIngestRoutingOptions(req.SourceLanguage, req.OutputLanguage, req.Language, req.TargetAudience)
 
 	ownershipToken, err := resolveOwnershipToken(ctx)
 	if err != nil {
@@ -471,11 +466,13 @@ func (s *Service) ImportRecordingFromURL(
 	// 7. Publish background extraction event
 	if s.publisher != nil {
 		eventPayload := queue.RecordingPipelinePayload{
-			RecordingID: rec.ID,
-			SourcePath:  objectKey,
-			Template:    rec.SelectedTemplate,
-			Language:    rec.OutputLanguage,
-			Stage:       models.RecordingStatusExtracting,
+			RecordingID:    rec.ID,
+			SourcePath:     objectKey,
+			Template:       rec.SelectedTemplate,
+			Language:       rec.OutputLanguage,
+			SourceLanguage: sourceLanguage,
+			TargetAudience: targetAudience,
+			Stage:          models.RecordingStatusExtracting,
 		}
 		if err := s.publisher.Publish(ctx, constants.TopicRecordingUploaded, eventPayload); err != nil {
 			return nil, fmt.Errorf("failed to publish recording event: %w", err)
@@ -677,6 +674,24 @@ func applyRecordingOwnership(ctx context.Context, rec *models.Recording, now tim
 }
 
 // sanitizeMediaID strips any characters not belonging to [a-zA-Z0-9_-] to ensure safe filenames.
+func resolveIngestRoutingOptions(rawSourceLang, rawOutputLang, rawLegacyLang, rawTargetAudience string) (sourceLang, outputLang, targetAudience string) {
+	sourceLang = strings.TrimSpace(rawSourceLang)
+	if sourceLang == "" {
+		sourceLang = constants.LanguageAuto
+	}
+
+	outputLang = strings.TrimSpace(rawOutputLang)
+	if outputLang == "" {
+		outputLang = strings.TrimSpace(rawLegacyLang)
+	}
+	if outputLang == "" {
+		outputLang = constants.LanguageAuto
+	}
+
+	targetAudience = strings.TrimSpace(rawTargetAudience)
+	return sourceLang, outputLang, targetAudience
+}
+
 func sanitizeMediaID(raw string) string {
 	var sb strings.Builder
 	for _, r := range raw {
@@ -712,7 +727,3 @@ func (m *maxBytesReader) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
-
-
-
-

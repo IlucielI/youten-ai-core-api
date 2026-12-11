@@ -2,16 +2,16 @@ package constants
 
 // Template category keys for structured summarization output.
 const (
-	TemplateKeyMOM            = "MOM"
-	TemplateKeyOneOnOne       = "1_ON_1"
-	TemplateKeyInterview      = "INTERVIEW"
-	TemplateKeyTechReview     = "TECH_REVIEW"
-	TemplateKeySalesDiscovery = "SALES_DISCOVERY"
-	TemplateKeyDailyStandup   = "DAILY_STANDUP"
-	TemplateKeyGeneral        = "GENERAL"
-	TemplateKeyPodcast        = "PODCAST"
-	TemplateKeyLecture        = "LECTURE"
-	TemplateKeyMusicLyrics    = "MUSIC_LYRICS"
+	TemplateKeyMOM              = "MOM"
+	TemplateKeyOneOnOne         = "1_ON_1"
+	TemplateKeyInterview        = "INTERVIEW"
+	TemplateKeyTechReview       = "TECH_REVIEW"
+	TemplateKeySalesDiscovery   = "SALES_DISCOVERY"
+	TemplateKeyDailyStandup     = "DAILY_STANDUP"
+	TemplateKeyGeneral          = "GENERAL"
+	TemplateKeyPodcast          = "PODCAST"
+	TemplateKeyLecture          = "LECTURE"
+	TemplateKeyMusicLyrics      = "MUSIC_LYRICS"
 	TemplateKeyResearchDeepdive = "RESEARCH_DEEPDIVE"
 )
 
@@ -42,6 +42,28 @@ func IsValidTemplate(key string) bool {
 
 // DefaultTemplateKey is the fallback template applied when none is specified.
 const DefaultTemplateKey = TemplateKeyGeneral
+
+// Language routing constants for STT source detection and summary output generation.
+const (
+	LanguageAuto          = "auto"
+	DefaultOutputLanguage = "id"
+)
+
+// Target audience presets for stakeholder communication translation.
+const (
+	TargetAudienceAuto           = "auto"
+	TargetAudienceDevToPM        = "dev_to_pm"
+	TargetAudiencePMToExecutive  = "pm_to_executive"
+	TargetAudienceTechToBusiness = "technical_to_business"
+)
+
+// ValidTargetAudiencePresets enumerates the built-in target audience preset keys.
+var ValidTargetAudiencePresets = []string{
+	TargetAudienceAuto,
+	TargetAudienceDevToPM,
+	TargetAudiencePMToExecutive,
+	TargetAudienceTechToBusiness,
+}
 
 // DefaultSpeakerLabel is the placeholder label assigned to a speaker before diarization renaming.
 const DefaultSpeakerLabel = "Speaker 0"
@@ -201,6 +223,3 @@ const (
 	// DefaultAudioChunkConcurrency is the maximum parallel worker threads for STT chunk transcription.
 	DefaultAudioChunkConcurrency = 4
 )
-
-
-

@@ -438,5 +438,29 @@ func TestTemplates_RenderAdminResetPasswordEmail(t *testing.T) {
 	}
 }
 
+func TestTemplates_RenderSummaryUserPromptWithOptions(t *testing.T) {
+	prompt, err := templates.RenderSummaryUserPromptWithOptions("Transcript body", "en", "Focus on risks", "dev_to_pm", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(prompt, "in en:") {
+		t.Errorf("expected output language instruction 'in en:', got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "Target Audience: dev_to_pm") {
+		t.Errorf("expected target audience in prompt, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "Focus Angle: Focus on risks") {
+		t.Errorf("expected custom angle in prompt, got: %s", prompt)
+	}
 
-
+	autoPrompt, err := templates.RenderSummaryUserPromptWithOptions("Transcript body", "auto", "", "auto", nil)
+	if err != nil {
+		t.Fatalf("unexpected error with auto options: %v", err)
+	}
+	if !strings.Contains(autoPrompt, "primary language used by the speakers") {
+		t.Errorf("expected primary language fallback when language is auto, got: %s", autoPrompt)
+	}
+	if strings.Contains(autoPrompt, "Target Audience:") {
+		t.Errorf("expected Target Audience to be omitted when auto, got: %s", autoPrompt)
+	}
+}

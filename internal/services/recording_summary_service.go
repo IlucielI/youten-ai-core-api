@@ -19,10 +19,10 @@ import (
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/models"
-	"code-base-golang/internal/queue"
 	"code-base-golang/internal/pkg/apperror"
 	"code-base-golang/internal/pkg/jsonutil"
 	"code-base-golang/internal/pkg/sttalign"
+	"code-base-golang/internal/queue"
 	"code-base-golang/internal/templates"
 )
 
@@ -200,10 +200,8 @@ func (s *Service) RegenerateSummary(ctx context.Context, id uuid.UUID, ownership
 		systemPrompt = defPrompt
 	}
 
-	targetLang := rec.OutputLanguage
-	if targetLang == "" && rec.DetectedLanguage != nil {
-		targetLang = *rec.DetectedLanguage
-	}
+	targetLang := resolveRegenerateOutputLanguage(req.OutputLanguage, req.Language, rec.OutputLanguage, rec.DetectedLanguage)
+	targetAudience := strings.TrimSpace(req.TargetAudience)
 
 	var customAngle string
 	if req.CustomAngle != nil {
@@ -237,6 +235,7 @@ func (s *Service) RegenerateSummary(ctx context.Context, id uuid.UUID, ownership
 		transcriptBody,
 		targetLang,
 		customAngle,
+		targetAudience,
 		visualCueViews,
 		schema,
 	)
@@ -374,6 +373,20 @@ type summaryChunkJob struct {
 	text        string
 }
 
+func resolveRegenerateOutputLanguage(reqOutputLang, reqLegacyLang, recOutputLang string, recDetectedLang *string) string {
+	requested := strings.TrimSpace(reqOutputLang)
+	if requested == "" {
+		requested = strings.TrimSpace(reqLegacyLang)
+	}
+	if requested != "" {
+		if !strings.EqualFold(requested, constants.LanguageAuto) {
+			return requested
+		}
+		return resolveSummaryOutputLanguage(constants.LanguageAuto, recDetectedLang, "")
+	}
+	return resolveSummaryOutputLanguage(recOutputLang, recDetectedLang, "")
+}
+
 func (s *Service) generateStructuredSummary(
 	ctx context.Context,
 	recordingID uuid.UUID,
@@ -381,6 +394,7 @@ func (s *Service) generateStructuredSummary(
 	transcriptBody string,
 	targetLang string,
 	customAngle string,
+	targetAudience string,
 	visualCueViews []templates.VisualCueView,
 	schema map[string]interface{},
 ) (*dtos.StructuredResponse, error) {
@@ -389,7 +403,7 @@ func (s *Service) generateStructuredSummary(
 	var structuredRes *dtos.StructuredResponse
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
-		userPrompt := renderSummaryPromptOrFallback(effectiveTranscript, targetLang, customAngle, visualCueViews)
+		userPrompt := renderSummaryPromptOrFallback(effectiveTranscript, targetLang, customAngle, targetAudience, visualCueViews)
 		startTime := time.Now()
 		structuredRes, lastErr = s.llm.GenerateStructured(ctx, systemPrompt, userPrompt, schema)
 		if lastErr == nil && structuredRes != nil {
@@ -432,8 +446,8 @@ func (s *Service) generateStructuredSummary(
 	return nil, lastErr
 }
 
-func renderSummaryPromptOrFallback(transcriptBody string, targetLang string, customAngle string, visualCueViews []templates.VisualCueView) string {
-	userPrompt, err := templates.RenderSummaryUserPromptWithCues(transcriptBody, targetLang, customAngle, visualCueViews)
+func renderSummaryPromptOrFallback(transcriptBody string, targetLang string, customAngle string, targetAudience string, visualCueViews []templates.VisualCueView) string {
+	userPrompt, err := templates.RenderSummaryUserPromptWithOptions(transcriptBody, targetLang, customAngle, targetAudience, visualCueViews)
 	if err != nil {
 		return fmt.Sprintf("Please summarize the following meeting transcript:\n\n%s", transcriptBody)
 	}
@@ -913,4 +927,3 @@ func uniformLineSampleCondense(text string, maxChars int) string {
 	}
 	return strings.Join(resultLines, "\n")
 }
-

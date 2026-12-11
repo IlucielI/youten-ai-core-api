@@ -81,6 +81,7 @@ type WorkspaceRAGUserData struct {
 // SummaryUserData holds input parameters for summary_user.tmpl.
 type SummaryUserData struct {
 	Language       string
+	TargetAudience string
 	TranscriptBody string
 	CustomAngle    string
 	VisualCues     []VisualCueView
@@ -195,8 +196,22 @@ func RenderSummaryUserPrompt(transcriptBody string, targetLanguage string, custo
 
 // RenderSummaryUserPromptWithCues renders the user prompt containing transcript body and timestamped visual cues.
 func RenderSummaryUserPromptWithCues(transcriptBody string, targetLanguage string, customAngle string, cues []VisualCueView) (string, error) {
+	return RenderSummaryUserPromptWithOptions(transcriptBody, targetLanguage, customAngle, "", cues)
+}
+
+// RenderSummaryUserPromptWithOptions renders the user prompt with transcript body, language, custom angle, target audience, and visual cues.
+func RenderSummaryUserPromptWithOptions(transcriptBody string, targetLanguage string, customAngle string, targetAudience string, cues []VisualCueView) (string, error) {
+	lang := strings.TrimSpace(targetLanguage)
+	if strings.EqualFold(lang, constants.LanguageAuto) {
+		lang = ""
+	}
+	audience := strings.TrimSpace(targetAudience)
+	if strings.EqualFold(audience, constants.TargetAudienceAuto) {
+		audience = ""
+	}
 	data := SummaryUserData{
-		Language:       strings.TrimSpace(targetLanguage),
+		Language:       lang,
+		TargetAudience: audience,
 		TranscriptBody: strings.TrimSpace(transcriptBody),
 		CustomAngle:    strings.TrimSpace(customAngle),
 		VisualCues:     cues,
@@ -351,4 +366,3 @@ func init() {
 func DefaultSchemaForTemplate(categoryKey string) map[string]interface{} {
 	return cachedSchemas[strings.ToUpper(categoryKey)]
 }
-

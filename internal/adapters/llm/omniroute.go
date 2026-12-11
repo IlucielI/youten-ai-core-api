@@ -26,16 +26,18 @@ import (
 
 // OmniRouteLLM implements services.LLMProvider using an OpenAI-compatible /chat/completions endpoint.
 type OmniRouteLLM struct {
-	baseURL          string
-	apiKey           string
-	model            string
-	visionModel      string
-	httpClient       *http.Client
-	limitsMu         sync.RWMutex
-	detectMu         sync.Mutex
-	limits           dtos.ModelLimits
-	limitsLoaded     atomic.Bool
-	lastLimitAttempt time.Time
+	baseURL              string
+	apiKey               string
+	model                string
+	fallbackModels       []string
+	visionModel          string
+	visionFallbackModels []string
+	httpClient           *http.Client
+	limitsMu             sync.RWMutex
+	detectMu             sync.Mutex
+	limits               dtos.ModelLimits
+	limitsLoaded         atomic.Bool
+	lastLimitAttempt     time.Time
 }
 
 // NewOmniRoute creates a new OmniRoute OpenAI-compatible LLM adapter.
@@ -60,12 +62,20 @@ func NewOmniRoute(cfg config.Config, customClient ...*http.Client) *OmniRouteLLM
 		client = customClient[0]
 	}
 
+	visionModel := strings.TrimSpace(cfg.LLMVisionModel)
+	resolvedVision := visionModel
+	if resolvedVision == "" {
+		resolvedVision = model
+	}
+
 	return &OmniRouteLLM{
-		baseURL:     baseURL,
-		apiKey:      strings.TrimSpace(cfg.LLMAPIKey),
-		model:       model,
-		visionModel: strings.TrimSpace(cfg.LLMVisionModel),
-		httpClient:  client,
+		baseURL:              baseURL,
+		apiKey:               strings.TrimSpace(cfg.LLMAPIKey),
+		model:                model,
+		fallbackModels:       sanitizeModelList(model, cfg.LLMFallbackModels),
+		visionModel:          visionModel,
+		visionFallbackModels: sanitizeModelList(resolvedVision, cfg.LLMVisionFallbackModels),
+		httpClient:           client,
 	}
 }
 
@@ -74,6 +84,40 @@ func NewOmniRoute(cfg config.Config, customClient ...*http.Client) *OmniRouteLLM
 func (o *OmniRouteLLM) WithVisionModel(model string) *OmniRouteLLM {
 	o.visionModel = strings.TrimSpace(model)
 	return o
+}
+
+// WithFallbackModels configures ordered fallback text models when the primary model fails.
+func (o *OmniRouteLLM) WithFallbackModels(models []string) *OmniRouteLLM {
+	o.fallbackModels = sanitizeModelList(o.model, models)
+	return o
+}
+
+// WithVisionFallbackModels configures ordered fallback vision models when the primary vision model fails.
+func (o *OmniRouteLLM) WithVisionFallbackModels(models []string) *OmniRouteLLM {
+	o.visionFallbackModels = sanitizeModelList(o.resolveVisionModel(), models)
+	return o
+}
+
+func sanitizeModelList(primary string, raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := map[string]bool{strings.TrimSpace(primary): true}
+	var out []string
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func buildModelChain(primary string, fallbacks []string) []string {
+	chain := []string{strings.TrimSpace(primary)}
+	return append(chain, sanitizeModelList(primary, fallbacks)...)
 }
 
 // resolveVisionModel returns the dedicated vision model if configured, otherwise the default model.
@@ -122,6 +166,7 @@ type openAIChatRequest struct {
 
 type openAIChatResponse struct {
 	ID      string `json:"id"`
+	Model   string `json:"model,omitempty"`
 	Choices []struct {
 		Index   int `json:"index"`
 		Message struct {
@@ -180,7 +225,7 @@ func (o *OmniRouteLLM) GenerateStructured(ctx context.Context, systemPrompt stri
 		ResponseFormat: respFormat,
 	}
 
-	rawResp, err := o.executeChatRequest(ctx, reqPayload)
+	rawResp, err := o.executeChatRequest(ctx, reqPayload, o.fallbackModels)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +238,7 @@ func (o *OmniRouteLLM) GenerateStructured(ctx context.Context, systemPrompt stri
 
 	return &dtos.StructuredResponse{
 		RawJSON: cleanedJSON,
+		Model:   rawResp.Model,
 		Usage: dtos.LLMUsage{
 			PromptTokens:     rawResp.Usage.PromptTokens,
 			CompletionTokens: rawResp.Usage.CompletionTokens,
@@ -225,7 +271,7 @@ func (o *OmniRouteLLM) GenerateChatResponse(ctx context.Context, systemPrompt st
 		TopP:        opts.TopP,
 	}
 
-	rawResp, err := o.executeChatRequest(ctx, reqPayload)
+	rawResp, err := o.executeChatRequest(ctx, reqPayload, o.fallbackModels)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +285,7 @@ func (o *OmniRouteLLM) GenerateChatResponse(ctx context.Context, systemPrompt st
 		Content:      choice.Message.Content,
 		Role:         choice.Message.Role,
 		FinishReason: choice.FinishReason,
+		Model:        rawResp.Model,
 		Usage: dtos.LLMUsage{
 			PromptTokens:     rawResp.Usage.PromptTokens,
 			CompletionTokens: rawResp.Usage.CompletionTokens,
@@ -248,8 +295,8 @@ func (o *OmniRouteLLM) GenerateChatResponse(ctx context.Context, systemPrompt st
 }
 
 // StreamChatResponse streams completion chunks using Server-Sent Events (SSE).
-// If upstream terminates with 0 tokens (e.g. reasoning phase drop or premature EOF),
-// it automatically retries up to maxAttempts times before returning an error.
+// When fallback models are configured, it tries each model once in order if 0 tokens were emitted.
+// Otherwise, it retries up to 3 times on the primary model before returning an error.
 func (o *OmniRouteLLM) StreamChatResponse(ctx context.Context, systemPrompt string, messages []dtos.ChatMessageInput, opts dtos.ChatOptions) (<-chan dtos.StreamChunk, error) {
 	var chatMessages []openAIChatMessage
 	if systemPrompt != "" {
@@ -265,7 +312,7 @@ func (o *OmniRouteLLM) StreamChatResponse(ctx context.Context, systemPrompt stri
 		})
 	}
 
-	reqPayload := openAIChatRequest{
+	basePayload := openAIChatRequest{
 		Model:       o.model,
 		Messages:    chatMessages,
 		Temperature: opts.Temperature,
@@ -274,65 +321,120 @@ func (o *OmniRouteLLM) StreamChatResponse(ctx context.Context, systemPrompt stri
 		Stream:      true,
 	}
 
-	bodyBytes, err := json.Marshal(reqPayload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal streaming request: %w", err)
+	chain := buildModelChain(o.model, o.fallbackModels)
+	if len(chain) == 1 {
+		if _, err := json.Marshal(basePayload); err != nil {
+			return nil, fmt.Errorf("failed to marshal streaming request: %w", err)
+		}
 	}
 
 	outChan := make(chan dtos.StreamChunk, 20)
 
 	go func() {
 		defer close(outChan)
-
-		const maxAttempts = 3
-		var lastErr error
-
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
-			select {
-			case <-ctx.Done():
-				outChan <- dtos.StreamChunk{Err: ctx.Err()}
-				return
-			default:
-			}
-
-			tokensEmitted, streamErr := o.streamAttempt(ctx, bodyBytes, outChan)
-			if streamErr == nil && tokensEmitted > 0 {
-				return
-			}
-
-			// If tokens were already emitted, we cannot transparently retry from scratch,
-			// so emit any stream error (if present) and terminate.
-			if tokensEmitted > 0 {
-				if streamErr != nil {
-					outChan <- dtos.StreamChunk{Err: streamErr}
-				}
-				return
-			}
-
-			lastErr = streamErr
-			if lastErr == nil {
-				lastErr = errors.New("empty response from upstream AI model")
-			}
-
-			// If 0 tokens were emitted and retry attempts remain, wait backoff and retry transparently.
-			if attempt < maxAttempts {
-				if waitErr := waitStreamBackoff(ctx, attempt); waitErr != nil {
-					outChan <- dtos.StreamChunk{Err: waitErr}
-					return
-				}
-				continue
-			}
-
-			// All attempts exhausted with 0 tokens emitted
-			outChan <- dtos.StreamChunk{Err: fmt.Errorf("llm stream failed after %d attempts: %w", maxAttempts, lastErr)}
+		if len(chain) > 1 {
+			o.streamWithFallbackChain(ctx, basePayload, chain, outChan)
 			return
 		}
+		o.streamWithSingleModelRetry(ctx, basePayload, outChan)
 	}()
 
 	return outChan, nil
 }
 
-func (o *OmniRouteLLM) streamAttempt(ctx context.Context, bodyBytes []byte, outChan chan<- dtos.StreamChunk) (int, error) {
+func (o *OmniRouteLLM) streamWithSingleModelRetry(ctx context.Context, payload openAIChatRequest, outChan chan<- dtos.StreamChunk) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		outChan <- dtos.StreamChunk{Err: fmt.Errorf("failed to marshal streaming request: %w", err)}
+		return
+	}
+
+	const maxAttempts = 3
+	var lastErr error
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			outChan <- dtos.StreamChunk{Err: ctx.Err()}
+			return
+		}
+
+		tokensEmitted, streamErr := o.streamAttempt(ctx, bodyBytes, payload.Model, outChan)
+		if streamErr == nil && tokensEmitted > 0 {
+			return
+		}
+		if tokensEmitted > 0 {
+			if streamErr != nil {
+				outChan <- dtos.StreamChunk{Err: streamErr}
+			}
+			return
+		}
+
+		lastErr = streamErr
+		if lastErr == nil {
+			lastErr = errors.New("empty response from upstream AI model")
+		}
+
+		if attempt < maxAttempts {
+			if waitErr := waitStreamBackoff(ctx, attempt); waitErr != nil {
+				outChan <- dtos.StreamChunk{Err: waitErr}
+				return
+			}
+			continue
+		}
+
+		outChan <- dtos.StreamChunk{Err: fmt.Errorf("llm stream failed after %d attempts: %w", maxAttempts, lastErr)}
+		return
+	}
+}
+
+func (o *OmniRouteLLM) streamWithFallbackChain(ctx context.Context, basePayload openAIChatRequest, chain []string, outChan chan<- dtos.StreamChunk) {
+	reqID := ctxmeta.GetRequestID(ctx)
+	var lastErr error
+
+	for i, modelName := range chain {
+		if ctx.Err() != nil {
+			outChan <- dtos.StreamChunk{Err: ctx.Err()}
+			return
+		}
+
+		payload := basePayload
+		payload.Model = modelName
+		bodyBytes, err := json.Marshal(payload)
+		if err != nil {
+			outChan <- dtos.StreamChunk{Err: fmt.Errorf("failed to marshal streaming request: %w", err)}
+			return
+		}
+
+		tokensEmitted, streamErr := o.streamAttempt(ctx, bodyBytes, modelName, outChan)
+		if streamErr == nil && tokensEmitted > 0 {
+			return
+		}
+		if tokensEmitted > 0 {
+			if streamErr != nil {
+				outChan <- dtos.StreamChunk{Err: streamErr}
+			}
+			return
+		}
+
+		lastErr = streamErr
+		if lastErr == nil {
+			lastErr = errors.New("empty response from upstream AI model")
+		}
+		if isPayloadTooLargeError(lastErr.Error()) {
+			outChan <- dtos.StreamChunk{Err: lastErr}
+			return
+		}
+		if i < len(chain)-1 {
+			log.Printf("[LLM FALLBACK] [req_id=%s] stream model=%s failed (%v), switching to fallback=%s",
+				reqID, modelName, lastErr, chain[i+1])
+			continue
+		}
+	}
+
+	outChan <- dtos.StreamChunk{Err: fmt.Errorf("llm stream failed across %d models: %w", len(chain), lastErr)}
+}
+
+func (o *OmniRouteLLM) streamAttempt(ctx context.Context, bodyBytes []byte, modelName string, outChan chan<- dtos.StreamChunk) (int, error) {
 	url := fmt.Sprintf("%s/chat/completions", o.baseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -402,6 +504,7 @@ func (o *OmniRouteLLM) streamAttempt(ctx context.Context, bodyBytes []byte, outC
 				case outChan <- dtos.StreamChunk{
 					Content:      delta.Content,
 					FinishReason: finishReason,
+					Model:        modelName,
 				}:
 				}
 			}
@@ -418,124 +521,141 @@ func waitStreamBackoff(ctx context.Context, attempt int) error {
 	}
 }
 
-func (o *OmniRouteLLM) executeChatRequest(ctx context.Context, payload openAIChatRequest) (*openAIChatResponse, error) {
-	bodyBytes, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request payload: %w", err)
+func (o *OmniRouteLLM) executeChatRequest(ctx context.Context, payload openAIChatRequest, fallbacks []string) (*openAIChatResponse, error) {
+	chain := buildModelChain(payload.Model, fallbacks)
+	if len(chain) > 1 {
+		return o.executeChatWithFallbackChain(ctx, payload, chain)
 	}
+	return o.executeChatWithSingleModelRetry(ctx, payload)
+}
 
+func (o *OmniRouteLLM) executeChatWithSingleModelRetry(ctx context.Context, payload openAIChatRequest) (*openAIChatResponse, error) {
 	url := fmt.Sprintf("%s/chat/completions", o.baseURL)
-	maxRetries := 3
+	const maxRetries = 3
 	var lastErr error
-	reqID := ctxmeta.GetRequestID(ctx)
-	start := time.Now()
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		attemptStart := time.Now()
-		log.Printf("[LLM REQ] [req_id=%s] [model=%s] starting chat request (attempt %d/%d, messages=%d, payload_bytes=%d)",
-			reqID, payload.Model, attempt, maxRetries, len(payload.Messages), len(bodyBytes))
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, fmt.Errorf("failed to create http request: %w", err)
-		}
-
-		req.Header.Set("Content-Type", "application/json")
-		if o.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+o.apiKey)
-		}
-
-		resp, err := o.httpClient.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("llm request failed: %w", err)
-			log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d failed in %s: %v",
-				reqID, payload.Model, attempt, maxRetries, time.Since(attemptStart).Round(time.Millisecond), lastErr)
-			if attempt < maxRetries && ctx.Err() == nil {
-				if waitErr := waitBackoff(ctx, attempt); waitErr != nil {
-					return nil, waitErr
-				}
-				continue
-			}
-			return nil, lastErr
-		}
-
-		respBytes, err := io.ReadAll(resp.Body)
-		if closeErr := resp.Body.Close(); closeErr != nil && err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			lastErr = fmt.Errorf("failed to read response body: %w", err)
-			log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d read body failed in %s: %v",
-				reqID, payload.Model, attempt, maxRetries, time.Since(attemptStart).Round(time.Millisecond), lastErr)
-			if attempt < maxRetries && ctx.Err() == nil {
-				if waitErr := waitBackoff(ctx, attempt); waitErr != nil {
-					return nil, waitErr
-				}
-				continue
-			}
-			return nil, lastErr
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			respStr := string(respBytes)
-			lastErr = fmt.Errorf("llm api returned status %d: %s", resp.StatusCode, respStr)
-			log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d returned status %d in %s",
-				reqID, payload.Model, attempt, maxRetries, resp.StatusCode, time.Since(attemptStart).Round(time.Millisecond))
-			if resp.StatusCode >= 500 && !isPayloadTooLargeError(respStr) && attempt < maxRetries && ctx.Err() == nil {
-				if waitErr := waitBackoff(ctx, attempt); waitErr != nil {
-					return nil, waitErr
-				}
-				continue
-			}
-			return nil, lastErr
-		}
-
-		trimmed := bytes.TrimSpace(respBytes)
-		if bytes.HasPrefix(trimmed, []byte("data:")) {
-			chatResp, sseErr := parseSSEChatResponse(trimmed)
-			if sseErr != nil {
-				lastErr = sseErr
-				log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d failed parsing SSE response: %v",
-					reqID, payload.Model, attempt, maxRetries, sseErr)
-				if attempt < maxRetries && ctx.Err() == nil {
-					if waitErr := waitBackoff(ctx, attempt); waitErr != nil {
-						return nil, waitErr
-					}
-					continue
-				}
-				return nil, lastErr
-			}
-			log.Printf("[LLM SUCCESS] [req_id=%s] [model=%s] completed in %s (attempt=%d, prompt_tokens=%d, completion_tokens=%d, total_tokens=%d)",
-				reqID, payload.Model, time.Since(start).Round(time.Millisecond), attempt, chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens)
+		chatResp, retryable, err := o.executeSingleChatAttempt(ctx, url, payload, attempt, maxRetries)
+		if err == nil {
 			return chatResp, nil
 		}
-
-		var chatResp openAIChatResponse
-		if err := json.Unmarshal(respBytes, &chatResp); err != nil {
-			// Fallback: check if response payload is an SSE event stream
-			if sseResp, sseErr := parseSSEChatResponse(trimmed); sseErr == nil && len(sseResp.Choices) > 0 && sseResp.Choices[0].Message.Content != "" {
-				log.Printf("[LLM SUCCESS] [req_id=%s] [model=%s] completed via SSE fallback in %s (attempt=%d)",
-					reqID, payload.Model, time.Since(start).Round(time.Millisecond), attempt)
-				return sseResp, nil
-			}
-			lastErr = fmt.Errorf("failed to unmarshal chat response: %w", err)
-			log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d failed to unmarshal: %v",
-				reqID, payload.Model, attempt, maxRetries, lastErr)
-			if attempt < maxRetries && ctx.Err() == nil {
-				if waitErr := waitBackoff(ctx, attempt); waitErr != nil {
-					return nil, waitErr
-				}
-				continue
-			}
+		lastErr = err
+		if !retryable || attempt >= maxRetries || ctx.Err() != nil {
 			return nil, lastErr
 		}
+		if waitErr := waitBackoff(ctx, attempt); waitErr != nil {
+			return nil, waitErr
+		}
+	}
+	return nil, lastErr
+}
 
-		log.Printf("[LLM SUCCESS] [req_id=%s] [model=%s] completed in %s (attempt=%d, prompt_tokens=%d, completion_tokens=%d, total_tokens=%d)",
-			reqID, payload.Model, time.Since(start).Round(time.Millisecond), attempt, chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens)
-		return &chatResp, nil
+func (o *OmniRouteLLM) executeChatWithFallbackChain(ctx context.Context, basePayload openAIChatRequest, chain []string) (*openAIChatResponse, error) {
+	url := fmt.Sprintf("%s/chat/completions", o.baseURL)
+	reqID := ctxmeta.GetRequestID(ctx)
+	var lastErr error
+
+	for i, modelName := range chain {
+		payload := basePayload
+		payload.Model = modelName
+
+		chatResp, _, err := o.executeSingleChatAttempt(ctx, url, payload, i+1, len(chain))
+		if err == nil {
+			return chatResp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || isPayloadTooLargeError(err.Error()) {
+			return nil, err
+		}
+		if i < len(chain)-1 {
+			log.Printf("[LLM FALLBACK] [req_id=%s] model=%s failed (%v), switching to fallback=%s",
+				reqID, modelName, err, chain[i+1])
+		}
+	}
+	return nil, lastErr
+}
+
+func (o *OmniRouteLLM) executeSingleChatAttempt(ctx context.Context, url string, payload openAIChatRequest, attempt int, maxAttempts int) (*openAIChatResponse, bool, error) {
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to marshal request payload: %w", err)
 	}
 
-	return nil, lastErr
+	reqID := ctxmeta.GetRequestID(ctx)
+	attemptStart := time.Now()
+	log.Printf("[LLM REQ] [req_id=%s] [model=%s] starting chat request (attempt %d/%d, messages=%d, payload_bytes=%d)",
+		reqID, payload.Model, attempt, maxAttempts, len(payload.Messages), len(bodyBytes))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to create http request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	if o.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+o.apiKey)
+	}
+
+	resp, err := o.httpClient.Do(req)
+	if err != nil {
+		wrapped := fmt.Errorf("llm request failed: %w", err)
+		log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d failed in %s: %v",
+			reqID, payload.Model, attempt, maxAttempts, time.Since(attemptStart).Round(time.Millisecond), wrapped)
+		return nil, true, wrapped
+	}
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		wrapped := fmt.Errorf("failed to read response body: %w", err)
+		log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d read body failed in %s: %v",
+			reqID, payload.Model, attempt, maxAttempts, time.Since(attemptStart).Round(time.Millisecond), wrapped)
+		return nil, true, wrapped
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		respStr := string(respBytes)
+		wrapped := fmt.Errorf("llm api returned status %d: %s", resp.StatusCode, respStr)
+		log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d returned status %d in %s",
+			reqID, payload.Model, attempt, maxAttempts, resp.StatusCode, time.Since(attemptStart).Round(time.Millisecond))
+		retryable := resp.StatusCode >= 500 && !isPayloadTooLargeError(respStr)
+		return nil, retryable, wrapped
+	}
+
+	trimmed := bytes.TrimSpace(respBytes)
+	if bytes.HasPrefix(trimmed, []byte("data:")) {
+		chatResp, sseErr := parseSSEChatResponse(trimmed)
+		if sseErr != nil {
+			log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d failed parsing SSE response: %v",
+				reqID, payload.Model, attempt, maxAttempts, sseErr)
+			return nil, true, sseErr
+		}
+		chatResp.Model = payload.Model
+		log.Printf("[LLM SUCCESS] [req_id=%s] [model=%s] completed in %s (attempt=%d, prompt_tokens=%d, completion_tokens=%d, total_tokens=%d)",
+			reqID, payload.Model, time.Since(attemptStart).Round(time.Millisecond), attempt, chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens)
+		return chatResp, false, nil
+	}
+
+	var chatResp openAIChatResponse
+	if err := json.Unmarshal(respBytes, &chatResp); err != nil {
+		if sseResp, sseErr := parseSSEChatResponse(trimmed); sseErr == nil && len(sseResp.Choices) > 0 && sseResp.Choices[0].Message.Content != "" {
+			sseResp.Model = payload.Model
+			log.Printf("[LLM SUCCESS] [req_id=%s] [model=%s] completed via SSE fallback in %s (attempt=%d)",
+				reqID, payload.Model, time.Since(attemptStart).Round(time.Millisecond), attempt)
+			return sseResp, false, nil
+		}
+		wrapped := fmt.Errorf("failed to unmarshal chat response: %w", err)
+		log.Printf("[LLM WARN] [req_id=%s] [model=%s] attempt %d/%d failed to unmarshal: %v",
+			reqID, payload.Model, attempt, maxAttempts, wrapped)
+		return nil, true, wrapped
+	}
+
+	chatResp.Model = payload.Model
+	log.Printf("[LLM SUCCESS] [req_id=%s] [model=%s] completed in %s (attempt=%d, prompt_tokens=%d, completion_tokens=%d, total_tokens=%d)",
+		reqID, payload.Model, time.Since(attemptStart).Round(time.Millisecond), attempt, chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens)
+	return &chatResp, false, nil
 }
 
 func waitBackoff(ctx context.Context, attempt int) error {
@@ -729,7 +849,7 @@ func (o *OmniRouteLLM) AnalyzeKeyframe(ctx context.Context, imgBytes []byte, mim
 		ResponseFormat: &openAIResponseFormat{Type: "json_object"},
 	}
 
-	rawResp, err := o.executeChatRequest(ctx, reqPayload)
+	rawResp, err := o.executeChatRequest(ctx, reqPayload, o.visionFallbackModels)
 	if err != nil {
 		return nil, fmt.Errorf("vision analysis request failed: %w", err)
 	}
@@ -743,6 +863,7 @@ func (o *OmniRouteLLM) AnalyzeKeyframe(ctx context.Context, imgBytes []byte, mim
 	if err := json.Unmarshal([]byte(cleanedJSON), &result); err != nil {
 		return nil, fmt.Errorf("failed to parse vision analysis JSON: %w", err)
 	}
+	result.Model = rawResp.Model
 
 	if result.CueType == "" {
 		result.CueType = constants.VisualCueTypeSlide

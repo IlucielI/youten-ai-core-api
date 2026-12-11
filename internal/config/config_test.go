@@ -416,5 +416,20 @@ func TestConfig_LLMVisionModel(t *testing.T) {
 	}
 }
 
+func TestConfig_LLMFallbackModels(t *testing.T) {
+	t.Setenv("LLM_MODEL", "cbai/deepseek-v4.1-flash")
+	t.Setenv("LLM_FALLBACK_MODELS", "kr/glm-5, kr/auto")
+	t.Setenv("LLM_VISION_FALLBACK_MODELS", "kr/claude-sonnet-4.5")
+
+	cfg := config.Load()
+
+	if len(cfg.LLMFallbackModels) != 2 || cfg.LLMFallbackModels[0] != "kr/glm-5" || cfg.LLMFallbackModels[1] != "kr/auto" {
+		t.Fatalf("expected LLMFallbackModels [kr/glm-5 kr/auto], got %v", cfg.LLMFallbackModels)
+	}
+	if len(cfg.LLMVisionFallbackModels) != 1 || cfg.LLMVisionFallbackModels[0] != "kr/claude-sonnet-4.5" {
+		t.Fatalf("expected LLMVisionFallbackModels [kr/claude-sonnet-4.5], got %v", cfg.LLMVisionFallbackModels)
+	}
+}
+
 
 

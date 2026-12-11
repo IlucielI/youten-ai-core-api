@@ -47,6 +47,7 @@ type KeyframeAnalysisResult struct {
 	ActiveSpeaker   string                 `json:"active_speaker,omitempty"`
 	MeetingPlatform string                 `json:"meeting_platform,omitempty"`
 	Confidence      float64                `json:"confidence"`
+	Model           string                 `json:"model,omitempty"`
 	Metadata        map[string]interface{} `json:"metadata,omitempty"`
 }
 

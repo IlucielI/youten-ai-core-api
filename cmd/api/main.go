@@ -132,13 +132,15 @@ func main() {
 	sttAdapter := stt.NewOmniRoute(cfg)
 	llmAdapter := llm.NewOmniRoute(cfg).WithVisionModel(cfg.LLMVisionModel)
 	go func() {
-		detectCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		detectCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if limits, err := llmAdapter.DetectModelLimits(detectCtx); err != nil {
-			log.Printf("[LLM BOOT WARN] model limits detection failed for model=%s (using safe defaults until lazy refresh): %v", cfg.LLMModel, err)
-		} else {
+		for _, res := range llmAdapter.DetectAllModelLimits(detectCtx) {
+			if res.Err != nil {
+				log.Printf("[LLM BOOT WARN] model limits detection failed for model=%s (using safe defaults until lazy refresh): %v", res.Model, res.Err)
+				continue
+			}
 			log.Printf("[LLM BOOT] detected model=%s context_length=%d max_input_tokens=%d max_output_tokens=%d",
-				limits.Model, limits.ContextLength, limits.MaxInputTokens, limits.MaxOutputTokens)
+				res.Limits.Model, res.Limits.ContextLength, res.Limits.MaxInputTokens, res.Limits.MaxOutputTokens)
 		}
 	}()
 	embeddingAdapter := embedding.NewOmniRoute(cfg)

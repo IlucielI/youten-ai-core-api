@@ -115,7 +115,8 @@ func (s *Service) ProcessVisualExtraction(ctx context.Context, recording *models
 		modelKeyframes []models.VideoKeyframe
 		validKeyframes []dtos.ExtractedKeyframe
 		validAnalyses  []*dtos.KeyframeAnalysisResult
-		visionLLMCalls int
+		visionLLMCalls   int
+		actualVisionModel string
 	)
 
 	for idx, kf := range keyframes {
@@ -125,6 +126,9 @@ func (s *Service) ProcessVisualExtraction(ctx context.Context, recording *models
 		analysis := analyses[idx]
 		if analysis.Metadata != nil && analysis.Metadata["engine"] == "vision_llm" {
 			visionLLMCalls++
+			if strings.TrimSpace(analysis.Model) != "" {
+				actualVisionModel = strings.TrimSpace(analysis.Model)
+			}
 		}
 
 		validKeyframes = append(validKeyframes, kf)
@@ -151,7 +155,10 @@ func (s *Service) ProcessVisualExtraction(ctx context.Context, recording *models
 	}
 
 	if visionLLMCalls > 0 {
-		visionModel := strings.TrimSpace(s.cfg.LLMVisionModel)
+		visionModel := actualVisionModel
+		if visionModel == "" {
+			visionModel = strings.TrimSpace(s.cfg.LLMVisionModel)
+		}
 		if visionModel == "" {
 			visionModel = s.cfg.LLMModel
 		}

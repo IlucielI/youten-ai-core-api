@@ -36,8 +36,8 @@ var (
 )
 
 const (
-	// DefaultMaxAudioSizeBytes defines the default 1GB ceiling on extracted media artifacts.
-	DefaultMaxAudioSizeBytes int64 = 1024 * 1024 * 1024
+	// DefaultMaxAudioSizeBytes defines the default 2GB ceiling on extracted media artifacts.
+	DefaultMaxAudioSizeBytes int64 = 2048 * 1024 * 1024
 	// DefaultMetadataTimeout is the fallback deadline for metadata inspection if context lacks one.
 	DefaultMetadataTimeout = 30 * time.Second
 	// DefaultDownloadTimeout is the fallback deadline for audio extraction if context lacks one.

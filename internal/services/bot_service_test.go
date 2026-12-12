@@ -256,6 +256,33 @@ func TestService_GetCapabilities(t *testing.T) {
 	if caps.MeetingBot[constants.BotProviderZoom] != constants.CapabilityStatusComingSoon {
 		t.Errorf("expected zoom to be coming_soon, got %s", caps.MeetingBot[constants.BotProviderZoom])
 	}
+	if caps.DefaultMaxFileSizeMB != constants.DefaultMaxFileSizeMB {
+		t.Errorf("expected DefaultMaxFileSizeMB %d, got %d", constants.DefaultMaxFileSizeMB, caps.DefaultMaxFileSizeMB)
+	}
+	if caps.GuestMaxFileSizeMB != constants.DefaultGuestMaxFileSizeMB {
+		t.Errorf("expected GuestMaxFileSizeMB %d, got %d", constants.DefaultGuestMaxFileSizeMB, caps.GuestMaxFileSizeMB)
+	}
+	if caps.MaxLinkImportSizeMB != constants.DefaultMaxLinkImportSizeMB {
+		t.Errorf("expected MaxLinkImportSizeMB %d, got %d", constants.DefaultMaxLinkImportSizeMB, caps.MaxLinkImportSizeMB)
+	}
+
+	t.Run("custom config limits are reflected in capabilities", func(t *testing.T) {
+		customSvc := services.New(config.Config{
+			DefaultMaxFileSizeMB:       500,
+			DefaultGuestMaxFileSizeMB:  250,
+			DefaultMaxLinkImportSizeMB: 2048,
+		}, nil, nil)
+		customCaps := customSvc.GetCapabilities(context.Background())
+		if customCaps.DefaultMaxFileSizeMB != 500 {
+			t.Errorf("expected DefaultMaxFileSizeMB 500, got %d", customCaps.DefaultMaxFileSizeMB)
+		}
+		if customCaps.GuestMaxFileSizeMB != 250 {
+			t.Errorf("expected GuestMaxFileSizeMB 250, got %d", customCaps.GuestMaxFileSizeMB)
+		}
+		if customCaps.MaxLinkImportSizeMB != 2048 {
+			t.Errorf("expected MaxLinkImportSizeMB 2048, got %d", customCaps.MaxLinkImportSizeMB)
+		}
+	})
 
 	t.Run("nil provider registration does not panic", func(t *testing.T) {
 		svc.RegisterBotProvider(nil)

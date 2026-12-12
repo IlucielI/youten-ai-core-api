@@ -1166,6 +1166,79 @@ func TestProcessImport_VideoMediaLinkExtractor_UploadsKeyframes(t *testing.T) {
 	}
 }
 
+func TestPipelineService_ProcessImport_FlatLinkImportLimitForAuthenticatedUser(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to open sqlmock: %v", err)
+	}
+	defer sqlDB.Close()
+
+	gormDB, err := gorm.Open(gormPostgres.New(gormPostgres.Config{Conn: sqlDB}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to initialize gorm: %v", err)
+	}
+
+	repo := repositories.New(gormDB)
+	storage := &mockVisualStorage{}
+	pub := &mockCapturingPublisher{}
+	svc := services.New(config.Config{S3BucketName: "test-bucket"}, repo, storage)
+	svc.SetPublisher(pub)
+
+	var capturedMaxBytes int64
+	svc.SetMediaLinkExtractor(&mockVideoMediaExtractor{
+		extractMediaFn: func(ctx context.Context, rawURL string, opts dtos.KeyframeExtractionOptions) (*dtos.ExtractedMedia, error) {
+			capturedMaxBytes = services.GetMaxAudioSizeBytes(ctx, 0)
+			return &dtos.ExtractedMedia{
+				Audio: &dtos.ExtractedAudio{
+					Stream:          io.NopCloser(strings.NewReader("mp3-bytes")),
+					SizeBytes:       9,
+					DurationSeconds: 10,
+					Title:           "Flat Limit Video",
+				},
+			}, nil
+		},
+	})
+
+	recID := uuid.New()
+	userID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "title", "source_type", "analytics_data"}).
+			AddRow(recID, userID, "YouTube Video", constants.RecordingSourceTypeLink, []byte(`{"source_url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}`)))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .* WHERE id = .*`).
+		WithArgs(models.RecordingStatusExtracting, sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .*`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), recID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "recordings" SET .*`).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := svc.ProcessImport(context.Background(), queue.RecordingPipelinePayload{
+		RecordingID: recID,
+		URL:         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expectedMaxBytes := int64(constants.DefaultMaxLinkImportSizeMB) * 1024 * 1024
+	if capturedMaxBytes != expectedMaxBytes {
+		t.Errorf("expected flat link import limit %d bytes (2GB), got %d", expectedMaxBytes, capturedMaxBytes)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("there were unfulfilled expectations: %s", err)
+	}
+}
+
 func TestPipelineService_ProcessTranscription_AutoLanguageDecoupledFromOutputLanguage(t *testing.T) {
 	svc, mock, pub, cleanup := setupTestPipelineService(t)
 	defer cleanup()

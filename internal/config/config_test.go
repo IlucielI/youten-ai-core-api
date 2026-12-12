@@ -115,6 +115,15 @@ func TestConfig_LoadDefaults(t *testing.T) {
 	if cfg.RAGTopK != 5 {
 		t.Errorf("expected RAGTopK 5, got %d", cfg.RAGTopK)
 	}
+	if cfg.DefaultMaxFileSizeMB != 100 {
+		t.Errorf("expected DefaultMaxFileSizeMB 100, got %d", cfg.DefaultMaxFileSizeMB)
+	}
+	if cfg.DefaultGuestMaxFileSizeMB != 100 {
+		t.Errorf("expected DefaultGuestMaxFileSizeMB 100, got %d", cfg.DefaultGuestMaxFileSizeMB)
+	}
+	if cfg.DefaultMaxLinkImportSizeMB != 2048 {
+		t.Errorf("expected DefaultMaxLinkImportSizeMB 2048, got %d", cfg.DefaultMaxLinkImportSizeMB)
+	}
 }
 
 func TestConfig_CustomEnv(t *testing.T) {
@@ -134,6 +143,9 @@ func TestConfig_CustomEnv(t *testing.T) {
 	t.Setenv("RAG_CHUNK_TOKENS", "500")
 	t.Setenv("RAG_CHUNK_OVERLAP_TOKENS", "100")
 	t.Setenv("RAG_TOP_K", "10")
+	t.Setenv("DEFAULT_MAX_FILE_SIZE_MB", "500")
+	t.Setenv("DEFAULT_GUEST_MAX_FILE_SIZE_MB", "250")
+	t.Setenv("DEFAULT_MAX_LINK_IMPORT_SIZE_MB", "4096")
 
 	cfg := config.Load()
 
@@ -187,6 +199,15 @@ func TestConfig_CustomEnv(t *testing.T) {
 	}
 	if cfg.RAGTopK != 10 {
 		t.Errorf("expected RAGTopK 10, got %d", cfg.RAGTopK)
+	}
+	if cfg.DefaultMaxFileSizeMB != 500 {
+		t.Errorf("expected DefaultMaxFileSizeMB 500, got %d", cfg.DefaultMaxFileSizeMB)
+	}
+	if cfg.DefaultGuestMaxFileSizeMB != 250 {
+		t.Errorf("expected DefaultGuestMaxFileSizeMB 250, got %d", cfg.DefaultGuestMaxFileSizeMB)
+	}
+	if cfg.DefaultMaxLinkImportSizeMB != 4096 {
+		t.Errorf("expected DefaultMaxLinkImportSizeMB 4096, got %d", cfg.DefaultMaxLinkImportSizeMB)
 	}
 }
 

@@ -99,16 +99,6 @@ func (s *Service) ProcessImport(ctx context.Context, p queue.RecordingPipelinePa
 		fallbackLinkMB = constants.DefaultMaxLinkImportSizeMB
 	}
 	effectiveMaxBytes := int64(fallbackLinkMB) * 1024 * 1024
-	if recording.UserID != nil {
-		user, uErr := s.repo.FindUserByIDWithRole(ctx, *recording.UserID)
-		if uErr != nil {
-			user, _ = s.repo.FindUserByID(ctx, *recording.UserID)
-		}
-		effMB := resolveMaxFileSizeMB(user, fallbackLinkMB)
-		if effMB > fallbackLinkMB {
-			effectiveMaxBytes = int64(effMB) * 1024 * 1024
-		}
-	}
 
 	importCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()

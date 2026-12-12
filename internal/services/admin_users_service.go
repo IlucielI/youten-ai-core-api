@@ -235,6 +235,6 @@ func (s *Service) AdminAssignUserRole(ctx context.Context, meta dtos.AdminAction
 	}
 	s.emitAdminAuditLog(ctx, auditLog)
 
-	resp := newUserResponse(updatedUser)
+	resp := s.newUserResponse(updatedUser)
 	return &resp, nil
 }

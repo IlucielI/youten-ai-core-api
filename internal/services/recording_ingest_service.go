@@ -389,7 +389,7 @@ func (s *Service) ImportRecordingFromURL(
 		maxLinkBytes = int64(constants.DefaultMaxLinkImportSizeMB) * 1024 * 1024
 	}
 	if resp.ContentLength > maxLinkBytes {
-		return nil, constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 1GB")
+		return nil, constants.ErrPayloadTooLarge.WithMessage(errMsgLinkSizeExceeded)
 	}
 
 	// 5. Stream media directly into S3 storage with safety ceiling
@@ -400,7 +400,7 @@ func (s *Service) ImportRecordingFromURL(
 	if err := s.storage.Upload(fetchCtx, s.cfg.S3BucketName, objectKey, limitReader, resp.ContentLength, contentType); err != nil {
 		if limitReader.read > maxLinkBytes || errors.Is(err, constants.ErrPayloadTooLarge) {
 			_ = s.storage.Delete(fetchCtx, s.cfg.S3BucketName, objectKey)
-			return nil, constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 1GB")
+			return nil, constants.ErrPayloadTooLarge.WithMessage(errMsgLinkSizeExceeded)
 		}
 		var appErr *apperror.AppError
 		if errors.As(err, &appErr) && appErr.Code == constants.ResponseCodePayloadTooLarge {
@@ -411,7 +411,7 @@ func (s *Service) ImportRecordingFromURL(
 	}
 	if limitReader.read > maxLinkBytes {
 		_ = s.storage.Delete(fetchCtx, s.cfg.S3BucketName, objectKey)
-		return nil, constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 1GB")
+		return nil, constants.ErrPayloadTooLarge.WithMessage(errMsgLinkSizeExceeded)
 	}
 
 	// 6. Build and persist Recording record
@@ -702,6 +702,8 @@ func sanitizeMediaID(raw string) string {
 	return sb.String()
 }
 
+const errMsgLinkSizeExceeded = "media size from link exceeds maximum limit of 2GB"
+
 // maxBytesReader wraps an io.Reader and returns constants.ErrPayloadTooLarge if bytes read exceed limit.
 type maxBytesReader struct {
 	r     io.Reader
@@ -711,7 +713,7 @@ type maxBytesReader struct {
 
 func (m *maxBytesReader) Read(p []byte) (int, error) {
 	if m.read > m.limit {
-		return 0, constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 1GB")
+		return 0, constants.ErrPayloadTooLarge.WithMessage(errMsgLinkSizeExceeded)
 	}
 
 	remaining := (m.limit + 1) - m.read
@@ -723,7 +725,7 @@ func (m *maxBytesReader) Read(p []byte) (int, error) {
 	n, err := m.r.Read(toRead)
 	m.read += int64(n)
 	if m.read > m.limit {
-		return n, constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 1GB")
+		return n, constants.ErrPayloadTooLarge.WithMessage(errMsgLinkSizeExceeded)
 	}
 	return n, err
 }

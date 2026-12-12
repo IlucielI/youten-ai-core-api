@@ -239,10 +239,26 @@ func (s *Service) GetCapabilities(ctx context.Context) *dtos.CapabilitiesRespons
 		}
 	}
 
+	defaultMaxFileSizeMB := s.cfg.DefaultMaxFileSizeMB
+	if defaultMaxFileSizeMB <= 0 {
+		defaultMaxFileSizeMB = constants.DefaultMaxFileSizeMB
+	}
+	guestMaxFileSizeMB := s.cfg.DefaultGuestMaxFileSizeMB
+	if guestMaxFileSizeMB <= 0 {
+		guestMaxFileSizeMB = constants.DefaultGuestMaxFileSizeMB
+	}
+	maxLinkImportSizeMB := s.cfg.DefaultMaxLinkImportSizeMB
+	if maxLinkImportSizeMB <= 0 {
+		maxLinkImportSizeMB = constants.DefaultMaxLinkImportSizeMB
+	}
+
 	return &dtos.CapabilitiesResponse{
-		MeetingBot:  meetingBots,
-		AudioUpload: true,
-		LinkImport:  true,
+		MeetingBot:           meetingBots,
+		AudioUpload:          true,
+		LinkImport:           true,
+		DefaultMaxFileSizeMB: defaultMaxFileSizeMB,
+		GuestMaxFileSizeMB:   guestMaxFileSizeMB,
+		MaxLinkImportSizeMB:  maxLinkImportSizeMB,
 	}
 }
 

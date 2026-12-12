@@ -245,6 +245,61 @@ func TestService_Login_Success(t *testing.T) {
 	}
 }
 
+func TestService_Login_RespectsConfigDefaultMaxFileSizeMB(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to open sqlmock: %v", err)
+	}
+	defer sqlDB.Close()
+
+	gormDB, err := gorm.Open(gormPostgres.New(gormPostgres.Config{Conn: sqlDB}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("failed to initialize gorm: %v", err)
+	}
+
+	svc := services.New(config.Config{
+		AppName:              "youten-test",
+		JWTSecret:            "test-jwt-secret-key-1234567890",
+		JWTAccessExpiration:  15 * time.Minute,
+		JWTRefreshExpiration: 7 * 24 * time.Hour,
+		DefaultMaxFileSizeMB: 500,
+	}, repositories.New(gormDB), nil)
+
+	email := "customlimit@example.com"
+	password := "Password123"
+	hashedPassword, err := hasher.HashPassword(password)
+	if err != nil {
+		t.Fatalf("failed to hash password: %v", err)
+	}
+
+	userID := uuid.New()
+	now := time.Now()
+
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE \(email = \$1 AND deleted_at IS NULL\) AND "users"\."deleted_at" IS NULL ORDER BY "users"\."id" LIMIT \$2`).
+		WithArgs(email, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "password_hash", "full_name", "status", "email_verified", "created_at"}).
+			AddRow(userID, email, hashedPassword, "Limit User", constants.UserStatusActive, true, now))
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "auth_tokens"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), now, now))
+	mock.ExpectCommit()
+
+	resp, err := svc.Login(context.Background(), &dtos.LoginRequest{
+		Email:    email,
+		Password: password,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on login: %v", err)
+	}
+	if resp.User.MaxFileSizeMB != 500 {
+		t.Errorf("expected MaxFileSizeMB 500 from config, got %d", resp.User.MaxFileSizeMB)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("there were unfulfilled expectations: %s", err)
+	}
+}
+
 func TestService_Login_InvalidPassword(t *testing.T) {
 	svc, mock, cleanup := setupAuthServiceMock(t)
 	defer cleanup()

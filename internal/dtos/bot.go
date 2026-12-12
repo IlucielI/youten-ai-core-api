@@ -72,9 +72,12 @@ type StopBotResponse struct {
 
 // CapabilitiesResponse describes feature availability across all ingest and bot platforms.
 type CapabilitiesResponse struct {
-	MeetingBot  map[string]string `json:"meeting_bot"`
-	AudioUpload bool              `json:"audio_upload"`
-	LinkImport  bool              `json:"link_import"`
+	MeetingBot           map[string]string `json:"meeting_bot"`
+	AudioUpload          bool              `json:"audio_upload"`
+	LinkImport           bool              `json:"link_import"`
+	DefaultMaxFileSizeMB int               `json:"default_max_file_size_mb"`
+	GuestMaxFileSizeMB   int               `json:"guest_max_file_size_mb"`
+	MaxLinkImportSizeMB  int               `json:"max_link_import_size_mb"`
 }
 
 // MeetingParticipant represents a participant identified in a meeting session (from bot metadata or visual roster).

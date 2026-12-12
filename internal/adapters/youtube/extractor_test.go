@@ -421,11 +421,12 @@ func TestYouTube_NewExtractor_MaxAudioSizeBytes(t *testing.T) {
 		name         string
 		maxAudioSize int64
 	}{
-		{"zero defaults to 1GB", 0},
-		{"negative defaults to 1GB", -100},
+		{"zero defaults to 2GB", 0},
+		{"negative defaults to 2GB", -100},
 		{"1GB accepted", 1024 * 1024 * 1024},
-		{"1.5GB capped to 1GB default", 1536 * 1024 * 1024},
-		{"2GB capped to 1GB default", 2048 * 1024 * 1024},
+		{"1.5GB accepted", 1536 * 1024 * 1024},
+		{"2GB accepted", 2048 * 1024 * 1024},
+		{"3GB capped to 2GB default", 3072 * 1024 * 1024},
 	}
 
 	for _, tc := range tests {

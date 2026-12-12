@@ -207,8 +207,8 @@ const (
 	ErrCodePipelineTimeout = "ERR_PIPELINE_TIMEOUT"
 )
 
-// DefaultMaxLinkImportSizeMB defines the ceiling on imported media from links (1GB = 1024MB).
-const DefaultMaxLinkImportSizeMB = 1024
+// DefaultMaxLinkImportSizeMB defines the ceiling on imported media from links (2GB = 2048MB).
+const DefaultMaxLinkImportSizeMB = 2048
 
 // Adaptive silence-aware audio chunking constants.
 const (

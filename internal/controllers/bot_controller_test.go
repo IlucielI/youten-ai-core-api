@@ -295,6 +295,15 @@ func TestControllers_GetCapabilities_Success(t *testing.T) {
 	if !res.Data.LinkImport {
 		t.Errorf("expected LinkImport to be true")
 	}
+	if res.Data.DefaultMaxFileSizeMB <= 0 {
+		t.Errorf("expected positive DefaultMaxFileSizeMB, got %d", res.Data.DefaultMaxFileSizeMB)
+	}
+	if res.Data.GuestMaxFileSizeMB <= 0 {
+		t.Errorf("expected positive GuestMaxFileSizeMB, got %d", res.Data.GuestMaxFileSizeMB)
+	}
+	if res.Data.MaxLinkImportSizeMB != constants.DefaultMaxLinkImportSizeMB {
+		t.Errorf("expected MaxLinkImportSizeMB %d, got %d", constants.DefaultMaxLinkImportSizeMB, res.Data.MaxLinkImportSizeMB)
+	}
 }
 
 func TestControllers_HandleGoogleMeetWebhook_InvalidJSON(t *testing.T) {

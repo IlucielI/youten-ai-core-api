@@ -86,7 +86,7 @@ func TestMaxBytesReader(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
-		expectedErr := constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 1GB")
+		expectedErr := constants.ErrPayloadTooLarge.WithMessage("media size from link exceeds maximum limit of 2GB")
 		if !errors.Is(err, expectedErr) {
 			t.Errorf("expected %v, got %v", expectedErr, err)
 		}

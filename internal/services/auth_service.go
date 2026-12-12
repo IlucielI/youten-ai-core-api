@@ -102,7 +102,7 @@ func (s *Service) resolveUserRoleClaims(ctx context.Context, user *models.User) 
 }
 
 // newUserResponse maps a user model into its public response representation.
-func newUserResponse(user *models.User) dtos.UserResponse {
+func (s *Service) newUserResponse(user *models.User) dtos.UserResponse {
 	var roleCode string
 	var roleName string
 	var permissions []string
@@ -122,7 +122,7 @@ func newUserResponse(user *models.User) dtos.UserResponse {
 		Permissions:           permissions,
 		DailyQuota:            resolveDailyQuota(user),
 		DailyQuotaOverride:    user.DailyQuotaOverride,
-		MaxFileSizeMB:         resolveMaxFileSizeMB(user, constants.DefaultMaxFileSizeMB),
+		MaxFileSizeMB:         resolveMaxFileSizeMB(user, s.cfg.DefaultMaxFileSizeMB),
 		MaxFileSizeMBOverride: user.MaxFileSizeMB,
 		EmailVerified:         user.EmailVerified,
 		CreatedAt:             user.CreatedAt,
@@ -203,7 +203,7 @@ func (s *Service) Register(ctx context.Context, req *dtos.RegisterRequest) (*dto
 		}
 	}
 
-	resp := newUserResponse(user)
+	resp := s.newUserResponse(user)
 	return &resp, nil
 }
 
@@ -288,7 +288,7 @@ func (s *Service) Login(ctx context.Context, req *dtos.LoginRequest) (*dtos.Auth
 		TokenType:              tokenPair.TokenType,
 		ExpiresIn:              tokenPair.ExpiresIn,
 		RefreshExpiresIn:       tokenPair.RefreshExpiresIn,
-		User:                   newUserResponse(user),
+		User:                   s.newUserResponse(user),
 		ClaimedRecordingsCount: claimedCount,
 	}, nil
 }
@@ -360,7 +360,7 @@ func (s *Service) RefreshToken(ctx context.Context, req *dtos.RefreshTokenReques
 		TokenType:        tokenPair.TokenType,
 		ExpiresIn:        tokenPair.ExpiresIn,
 		RefreshExpiresIn: tokenPair.RefreshExpiresIn,
-		User:             newUserResponse(user),
+		User:             s.newUserResponse(user),
 	}, nil
 }
 
@@ -906,7 +906,7 @@ func (s *Service) VerifyEmail(ctx context.Context, req *dtos.VerifyEmailRequest)
 		TokenType:        tokenPair.TokenType,
 		ExpiresIn:        tokenPair.ExpiresIn,
 		RefreshExpiresIn: tokenPair.RefreshExpiresIn,
-		User:             newUserResponse(user),
+		User:             s.newUserResponse(user),
 	}, nil
 }
 

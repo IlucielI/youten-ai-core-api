@@ -313,6 +313,8 @@ func DefaultPromptForTemplate(categoryKey string) string {
 		return "Sintesis percakapan umum/diskusi eksekutif ke dalam format Executive Memo terstruktur mencakup ringkasan eksekutif (executive_overview), sub pembahasan dan poin-poin kunci per topik (discussion_topics), isu-isu terbuka yang belum terselesaikan (open_points), tindakan lanjutan ber-PIC (action_items), serta kutipan dan poin kunci strategis." + intelligenceSuffix
 	case constants.TemplateKeyMOM:
 		return "Analisis transkrip percakapan berikut ke format Minutes of Meeting (MOM) terstruktur dengan agenda, daftar hadir, sub pembahasan dan poin kunci per topik (discussion_topics), konsensus dan keputusan final (key_decisions), isu-isu terbuka (open_points/open_issues), tabel action items dengan properti task, pic, due_date, priority, definition_of_done, dan cost_of_inaction, dinamika rapat (meeting_dynamics) yang mencakup speaker_talk_time, consensus_score, dan sentiment_trajectory, serta perspektif pemangku kepentingan (stakeholder_perspectives) yang mencakup executive_brief, engineering_focus, dan product_delivery. Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema MOM." + intelligenceSuffix
+	case constants.TemplateKeyMOMSimple:
+		return "Rangkum transkrip percakapan berikut ke format Minutes of Meeting (Ringkas) yang padat dan terstruktur. Ekstraksi judul rapat (meeting_title), tanggal rapat atau isi dengan string kosong jika tidak disebutkan (meeting_date), agenda utama rapat (agenda), dan daftar topik pembahasan bernomor (topics). Untuk setiap topik, sertakan judul topik (topic_title), daftar catatan/poin pembahasan inti (notes / Catatan), dan daftar tindak lanjut spesifik (next_actions / Next Actions) yang masing-masing memuat penanggung jawab (pic), tindakan konkret (action), serta target penyelesaian atau waktu (target). Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema MOM_SIMPLE."
 	case constants.TemplateKeyTechReview:
 		return "Sintesis percakapan teknis arsitektur ke dalam format RFC/ADR mencakup konteks arsitektural (context), sub pembahasan teknis dan poin kunci per topik (discussion_topics), keputusan yang diadopsi vs ditolak, penilaian kebutuhan non-fungsional (nfr_assessment) mencakup keamanan, performa, dan reliabilitas, isu terbuka atau risiko yang masih menggantung (open_points), serta rencana aksi mitigasi teknis (action_items). Pastikan seluruh properti wajib tersebut dihasilkan sesuai struktur schema." + intelligenceSuffix
 	case constants.TemplateKeyDailyStandup:
@@ -340,6 +342,7 @@ func init() {
 	schemaFiles := map[string]string{
 		constants.TemplateKeyGeneral:          "schemas/general.json",
 		constants.TemplateKeyMOM:              "schemas/mom.json",
+		constants.TemplateKeyMOMSimple:        "schemas/mom_simple.json",
 		constants.TemplateKeyTechReview:       "schemas/tech_review.json",
 		constants.TemplateKeyDailyStandup:     "schemas/daily_standup.json",
 		constants.TemplateKeyOneOnOne:         "schemas/one_on_one.json",

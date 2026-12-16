@@ -369,5 +369,115 @@ func TestAssembleStructuredMarkdown(t *testing.T) {
 			t.Errorf("expected Stakeholder Communication Translator heading, got:\n%s", res)
 		}
 	})
+
+	t.Run("renders MOM_SIMPLE meeting_date, agenda, and numbered topics with Catatan and Next Actions", func(t *testing.T) {
+		data := map[string]interface{}{
+			"meeting_title": "Weekly Product Sync",
+			"meeting_date":  "2026-12-16",
+			"agenda":        "Review Q4 release readiness and blockers",
+			"topics": []interface{}{
+				map[string]interface{}{
+					"topic_title": "Release Pipeline",
+					"notes": []interface{}{
+						"Staging deployment passed all smoke tests",
+						"Feature flag rollout starts at 10%",
+					},
+					"next_actions": []interface{}{
+						map[string]interface{}{
+							"pic":    "Andi",
+							"action": "Enable canary flag in production",
+							"target": "2026-12-17",
+						},
+					},
+				},
+				map[string]interface{}{
+					"topic_title": "Customer Feedback",
+					"notes": []interface{}{
+						"Enterprise users requested CSV export",
+					},
+					"next_actions": []interface{}{},
+				},
+			},
+		}
+
+		res := services.AssembleStructuredMarkdown(data, "fallback")
+
+		expected := []string{
+			"# Weekly Product Sync",
+			"**Tanggal:** 2026-12-16",
+			"**Agenda:** Review Q4 release readiness and blockers",
+			"## 1. Release Pipeline",
+			"### Catatan",
+			"- Staging deployment passed all smoke tests",
+			"- Feature flag rollout starts at 10%",
+			"### Next Actions",
+			"- **Andi** – Enable canary flag in production. Target: 2026-12-17",
+			"## 2. Customer Feedback",
+			"- Enterprise users requested CSV export",
+		}
+		for _, want := range expected {
+			if !strings.Contains(res, want) {
+				t.Errorf("expected %q in rendered MOM_SIMPLE markdown, got:\n%s", want, res)
+			}
+		}
+
+		// Topic 2 has empty next_actions, so ### Next Actions should appear only once (for Topic 1)
+		if count := strings.Count(res, "### Next Actions"); count != 1 {
+			t.Errorf("expected ### Next Actions once, got %d in:\n%s", count, res)
+		}
+	})
+
+	t.Run("handles MOM_SIMPLE edge cases: missing title, empty/malformed topics, partial next_actions", func(t *testing.T) {
+		data := map[string]interface{}{
+			"meeting_date": "16 Des 2026",
+			"topics": []interface{}{
+				nil,
+				"invalid-string",
+				map[string]interface{}{},
+				map[string]interface{}{
+					"topic_title": "",
+					"notes":       []interface{}{"", nil, "Valid note without topic title"},
+					"next_actions": []interface{}{
+						nil,
+						map[string]interface{}{},
+						map[string]interface{}{
+							"pic":    "Budi",
+							"action": "Follow up vendor",
+							"target": "",
+						},
+						map[string]interface{}{
+							"pic":    "",
+							"action": "Update documentation",
+							"target": "Friday",
+						},
+					},
+				},
+			},
+		}
+
+		res := services.AssembleStructuredMarkdown(data, "fallback")
+
+		if !strings.Contains(res, "# Ringkasan Eksekutif") {
+			t.Errorf("expected default # Ringkasan Eksekutif heading when meeting_title is omitted, got:\n%s", res)
+		}
+		if !strings.Contains(res, "**Tanggal:** 16 Des 2026") {
+			t.Errorf("expected Tanggal in markdown, got:\n%s", res)
+		}
+		if strings.Contains(res, "**Agenda:**") {
+			t.Errorf("expected Agenda to be omitted when empty, got:\n%s", res)
+		}
+		if !strings.Contains(res, "## 1. Topik 1") {
+			t.Errorf("expected fallback topic title '## 1. Topik 1', got:\n%s", res)
+		}
+		if !strings.Contains(res, "- Valid note without topic title") {
+			t.Errorf("expected valid note, got:\n%s", res)
+		}
+		if !strings.Contains(res, "- **Budi** – Follow up vendor\n") {
+			t.Errorf("expected action without target, got:\n%s", res)
+		}
+		if !strings.Contains(res, "- Update documentation. Target: Friday") {
+			t.Errorf("expected action without pic, got:\n%s", res)
+		}
+	})
 }
 

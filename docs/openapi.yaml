@@ -2343,6 +2343,57 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
 
+  /v1/usage/ai:
+    get:
+      tags: [Usage]
+      summary: Get User or Workspace AI Usage Statistics
+      security:
+        - BearerAuth: []
+      description: Returns aggregated AI token usage KPIs, chronological daily trend, service/model breakdown, and paginated usage logs scoped to the authenticated user or an authorized workspace.
+      parameters:
+        - name: start_date
+          in: query
+          schema:
+            type: string
+          description: Filter start date (RFC3339 or YYYY-MM-DD)
+        - name: end_date
+          in: query
+          schema:
+            type: string
+          description: Filter end date (RFC3339 or YYYY-MM-DD)
+        - name: service_type
+          in: query
+          schema:
+            type: string
+        - name: workspace_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: AI usage statistics retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /v1/admin/login:
     post:
       tags: [Admin Auth]

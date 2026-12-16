@@ -135,3 +135,150 @@ func (r *Repositories) ListAIUsageLogsFiltered(ctx context.Context, f AIUsageFil
 
 	return logs, total, summary, nil
 }
+
+// UserAIUsageFilter specifies filtering and pagination parameters for user or workspace AI usage statistics.
+type UserAIUsageFilter struct {
+	WorkspaceID *uuid.UUID
+	ServiceType string
+	StartDate   *time.Time
+	EndDate     *time.Time
+	Limit       int
+	Offset      int
+}
+
+// toAIUsageFilter converts a user/workspace filter into a scoped AIUsageFilter.
+func (f UserAIUsageFilter) toAIUsageFilter(userID uuid.UUID) AIUsageFilter {
+	filter := AIUsageFilter{
+		ServiceType: f.ServiceType,
+		StartDate:   f.StartDate,
+		EndDate:     f.EndDate,
+		Limit:       f.Limit,
+		Offset:      f.Offset,
+	}
+	if f.WorkspaceID != nil && *f.WorkspaceID != uuid.Nil {
+		filter.WorkspaceID = f.WorkspaceID
+		return filter
+	}
+	filter.UserID = &userID
+	return filter
+}
+
+type userAIUsageAggregate struct {
+	TotalPromptTokens     int64   `gorm:"column:total_prompt_tokens"`
+	TotalCompletionTokens int64   `gorm:"column:total_completion_tokens"`
+	TotalTokens           int64   `gorm:"column:total_tokens"`
+	TotalAudioSeconds     float64 `gorm:"column:total_audio_seconds"`
+	TotalRequests         int64   `gorm:"column:total_requests"`
+}
+
+// GetUserAIUsageStats retrieves aggregated summary, daily trend, service/model breakdown,
+// paginated usage logs, and total count scoped to a user or workspace.
+func (r *Repositories) GetUserAIUsageStats(
+	ctx context.Context,
+	userID uuid.UUID,
+	f UserAIUsageFilter,
+) (
+	dtos.UserAIUsageSummaryDTO,
+	[]dtos.UserAIUsageDailyDTO,
+	[]dtos.UserAIUsageBreakdownDTO,
+	[]models.AIUsageLog,
+	int64,
+	error,
+) {
+	var summary dtos.UserAIUsageSummaryDTO
+	var total int64
+
+	scopeFilter := f.toAIUsageFilter(userID)
+
+	if err := r.db.WithContext(ctx).
+		Model(&models.AIUsageLog{}).
+		Scopes(scopeFilter.scope).
+		Count(&total).Error; err != nil {
+		return summary, nil, nil, nil, 0, err
+	}
+
+	var agg userAIUsageAggregate
+	if err := r.db.WithContext(ctx).
+		Model(&models.AIUsageLog{}).
+		Scopes(scopeFilter.scope).
+		Select(
+			"COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens",
+			"COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens",
+			"COALESCE(SUM(total_tokens), 0) AS total_tokens",
+			"COALESCE(SUM(audio_seconds), 0) AS total_audio_seconds",
+			"COUNT(*) AS total_requests",
+		).
+		Scan(&agg).Error; err != nil {
+		return summary, nil, nil, nil, 0, err
+	}
+
+	summary = dtos.UserAIUsageSummaryDTO{
+		TotalPromptTokens:     agg.TotalPromptTokens,
+		TotalCompletionTokens: agg.TotalCompletionTokens,
+		TotalTokens:           agg.TotalTokens,
+		TotalAudioSeconds:     agg.TotalAudioSeconds,
+		TotalRequests:         agg.TotalRequests,
+	}
+
+	var daily []dtos.UserAIUsageDailyDTO
+	if err := r.db.WithContext(ctx).
+		Model(&models.AIUsageLog{}).
+		Scopes(scopeFilter.scope).
+		Select(
+			"TO_CHAR(DATE(created_at), 'YYYY-MM-DD') AS date",
+			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens",
+			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens",
+			"COALESCE(SUM(total_tokens), 0) AS total_tokens",
+			"COALESCE(SUM(audio_seconds), 0) AS audio_seconds",
+			"COUNT(*) AS requests",
+		).
+		Group("DATE(created_at)").
+		Order("DATE(created_at) ASC").
+		Scan(&daily).Error; err != nil {
+		return summary, nil, nil, nil, 0, err
+	}
+	if daily == nil {
+		daily = []dtos.UserAIUsageDailyDTO{}
+	}
+
+	var breakdown []dtos.UserAIUsageBreakdownDTO
+	if err := r.db.WithContext(ctx).
+		Model(&models.AIUsageLog{}).
+		Scopes(scopeFilter.scope).
+		Select(
+			"service_type",
+			"model_name",
+			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens",
+			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens",
+			"COALESCE(SUM(total_tokens), 0) AS total_tokens",
+			"COALESCE(SUM(audio_seconds), 0) AS audio_seconds",
+			"COUNT(*) AS requests",
+		).
+		Group("service_type, model_name").
+		Order("total_tokens DESC, requests DESC").
+		Scan(&breakdown).Error; err != nil {
+		return summary, nil, nil, nil, 0, err
+	}
+	if breakdown == nil {
+		breakdown = []dtos.UserAIUsageBreakdownDTO{}
+	}
+
+	limit := scopeFilter.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var logs []models.AIUsageLog
+	if err := r.db.WithContext(ctx).
+		Model(&models.AIUsageLog{}).
+		Scopes(scopeFilter.scope).
+		Preload("Recording").
+		Order("created_at DESC").
+		Limit(limit).
+		Offset(scopeFilter.Offset).
+		Find(&logs).Error; err != nil {
+		return summary, nil, nil, nil, 0, err
+	}
+
+	return summary, daily, breakdown, logs, total, nil
+}

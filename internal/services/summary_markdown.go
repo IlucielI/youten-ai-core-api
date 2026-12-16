@@ -22,6 +22,7 @@ func AssembleStructuredMarkdown(structMap map[string]interface{}, fallbackRaw st
 	var sb strings.Builder
 
 	renderTitleAndOverview(&sb, structMap, hasSections)
+	renderSimpleTopics(&sb, structMap)
 	renderDiscussionTopics(&sb, structMap)
 	renderKeyDecisions(&sb, structMap)
 	renderOpenPoints(&sb, structMap)
@@ -56,6 +57,7 @@ func hasRenderableItems(raw []interface{}) bool {
 
 func hasStructuredSections(structMap map[string]interface{}) bool {
 	keys := []string{
+		"topics",
 		"discussion_topics",
 		"core_themes",
 		"key_decisions",
@@ -82,6 +84,14 @@ func renderTitleAndOverview(sb *strings.Builder, structMap map[string]interface{
 		sb.WriteString(fmt.Sprintf("# %s\n\n", title))
 	} else if hasSections {
 		sb.WriteString("# Ringkasan Eksekutif\n\n")
+	}
+
+	if date := extractFirstString(structMap, "meeting_date"); date != "" {
+		sb.WriteString(fmt.Sprintf("**Tanggal:** %s\n\n", date))
+	}
+
+	if agenda := extractFirstString(structMap, "agenda"); agenda != "" {
+		sb.WriteString(fmt.Sprintf("**Agenda:** %s\n\n", agenda))
 	}
 
 	if goal, ok := structMap["meeting_goal"].(string); ok && strings.TrimSpace(goal) != "" {
@@ -555,4 +565,130 @@ func writeStakeholderTranslationBlock(buf *strings.Builder, label string, subMap
 		buf.WriteString(fmt.Sprintf("- **Recommended Next Step**: %s\n", next))
 	}
 	buf.WriteString("\n")
+}
+
+func renderSimpleTopics(sb *strings.Builder, structMap map[string]interface{}) {
+	rawTopics, ok := structMap["topics"].([]interface{})
+	if !ok || len(rawTopics) == 0 {
+		return
+	}
+
+	var buf strings.Builder
+	processedCount := 0
+	for _, raw := range rawTopics {
+		topicMap, ok := raw.(map[string]interface{})
+		if !ok || len(topicMap) == 0 {
+			continue
+		}
+		if renderSingleSimpleTopic(&buf, processedCount+1, topicMap) {
+			processedCount++
+		}
+	}
+
+	if processedCount == 0 {
+		return
+	}
+	sb.WriteString(buf.String())
+}
+
+func renderSingleSimpleTopic(buf *strings.Builder, index int, topicMap map[string]interface{}) bool {
+	topicTitle := extractFirstString(topicMap, "topic_title", "topic", "title")
+	notes := extractStringSlice(topicMap, "notes")
+	rawActions, _ := topicMap["next_actions"].([]interface{})
+	actions := formatSimpleNextActions(rawActions)
+
+	if topicTitle == "" && len(notes) == 0 && len(actions) == 0 {
+		return false
+	}
+
+	if topicTitle == "" {
+		topicTitle = fmt.Sprintf("Topik %d", index)
+	}
+
+	buf.WriteString(fmt.Sprintf("## %d. %s\n\n", index, topicTitle))
+
+	if len(notes) > 0 {
+		buf.WriteString("### Catatan\n")
+		for _, note := range notes {
+			buf.WriteString(fmt.Sprintf("- %s\n", note))
+		}
+		buf.WriteString("\n")
+	}
+
+	if len(actions) > 0 {
+		buf.WriteString("### Next Actions\n")
+		for _, act := range actions {
+			buf.WriteString(fmt.Sprintf("%s\n", act))
+		}
+		buf.WriteString("\n")
+	}
+
+	return true
+}
+
+func extractStringSlice(m map[string]interface{}, key string) []string {
+	rawList, ok := m[key].([]interface{})
+	if !ok || len(rawList) == 0 {
+		return nil
+	}
+
+	var result []string
+	for _, raw := range rawList {
+		if raw == nil {
+			continue
+		}
+		if str := strings.TrimSpace(fmt.Sprintf("%v", raw)); str != "" {
+			result = append(result, str)
+		}
+	}
+	return result
+}
+
+func formatSimpleNextActions(rawActions []interface{}) []string {
+	if len(rawActions) == 0 {
+		return nil
+	}
+
+	var lines []string
+	for _, raw := range rawActions {
+		actionMap, ok := raw.(map[string]interface{})
+		if !ok || len(actionMap) == 0 {
+			continue
+		}
+		if line := formatSingleSimpleNextAction(actionMap); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func formatSingleSimpleNextAction(actionMap map[string]interface{}) string {
+	pic := extractFirstString(actionMap, "pic", "assignee", "owner")
+	action := extractFirstString(actionMap, "action", "task", "text")
+	target := extractFirstString(actionMap, "target", "due_date", "timeline")
+
+	if pic == "" && action == "" && target == "" {
+		return ""
+	}
+
+	var line string
+	switch {
+	case pic != "" && action != "":
+		line = fmt.Sprintf("- **%s** – %s", pic, action)
+	case pic != "":
+		line = fmt.Sprintf("- **%s**", pic)
+	case action != "":
+		line = fmt.Sprintf("- %s", action)
+	}
+
+	if target == "" {
+		return line
+	}
+	if line == "" {
+		return fmt.Sprintf("- Target: %s", target)
+	}
+	if strings.HasSuffix(line, ".") {
+		return fmt.Sprintf("%s Target: %s", line, target)
+	}
+	return fmt.Sprintf("%s. Target: %s", line, target)
 }

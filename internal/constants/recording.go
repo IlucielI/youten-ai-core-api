@@ -3,6 +3,7 @@ package constants
 // Template category keys for structured summarization output.
 const (
 	TemplateKeyMOM              = "MOM"
+	TemplateKeyMOMSimple        = "MOM_SIMPLE"
 	TemplateKeyOneOnOne         = "1_ON_1"
 	TemplateKeyInterview        = "INTERVIEW"
 	TemplateKeyTechReview       = "TECH_REVIEW"
@@ -18,6 +19,7 @@ const (
 // ValidTemplates contains all registered template category keys.
 var ValidTemplates = []string{
 	TemplateKeyMOM,
+	TemplateKeyMOMSimple,
 	TemplateKeyOneOnOne,
 	TemplateKeyInterview,
 	TemplateKeyTechReview,

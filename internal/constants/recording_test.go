@@ -9,6 +9,7 @@ import (
 func TestIsValidTemplate(t *testing.T) {
 	expectedTemplates := []string{
 		constants.TemplateKeyMOM,
+		constants.TemplateKeyMOMSimple,
 		constants.TemplateKeyOneOnOne,
 		constants.TemplateKeyInterview,
 		constants.TemplateKeyTechReview,

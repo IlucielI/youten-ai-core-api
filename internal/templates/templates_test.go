@@ -297,6 +297,8 @@ func TestTemplates_DefaultPromptForTemplate(t *testing.T) {
 		{"lecture", "materi pembelajaran"},
 		{"MUSIC_LYRICS", "lirik musik"},
 		{"music_lyrics", "lirik musik"},
+		{"MOM_SIMPLE", "Minutes of Meeting (Ringkas)"},
+		{"mom_simple", "topics"},
 		{"INTERVIEW", ""},
 		{"UNKNOWN", ""},
 	}
@@ -341,6 +343,10 @@ func TestTemplates_DefaultSchemaForTemplate(t *testing.T) {
 		{"GENERAL", "action_items"},
 		{"MOM", "discussion_topics"},
 		{"MOM", "open_points"},
+		{"MOM_SIMPLE", "meeting_title"},
+		{"MOM_SIMPLE", "meeting_date"},
+		{"MOM_SIMPLE", "agenda"},
+		{"MOM_SIMPLE", "topics"},
 		{"TECH_REVIEW", "discussion_topics"},
 		{"TECH_REVIEW", "open_points"},
 		{"DAILY_STANDUP", "sprint_health"},
@@ -421,6 +427,56 @@ func TestTemplates_DefaultSchemaForTemplate(t *testing.T) {
 	// Unknown template returns nil schema
 	if s := templates.DefaultSchemaForTemplate("NON_EXISTENT"); s != nil {
 		t.Errorf("expected nil schema for unknown template, got %v", s)
+	}
+}
+
+func TestTemplates_MOMSimpleSchemaStructure(t *testing.T) {
+	schema := templates.DefaultSchemaForTemplate("MOM_SIMPLE")
+	if schema == nil {
+		t.Fatal("expected non-nil schema for MOM_SIMPLE")
+	}
+
+	props, ok := schema["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected properties map in MOM_SIMPLE schema")
+	}
+
+	topicsProp, ok := props["topics"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected topics property object")
+	}
+	items, ok := topicsProp["items"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected items object under topics")
+	}
+	itemProps, ok := items["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected properties under topics.items")
+	}
+
+	for _, field := range []string{"topic_title", "notes", "next_actions"} {
+		if _, exists := itemProps[field]; !exists {
+			t.Errorf("expected %q in topics.items.properties", field)
+		}
+	}
+
+	nextActionsProp, ok := itemProps["next_actions"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected next_actions property object")
+	}
+	actionItems, ok := nextActionsProp["items"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected items under next_actions")
+	}
+	actionProps, ok := actionItems["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected properties under next_actions.items")
+	}
+
+	for _, field := range []string{"pic", "action", "target"} {
+		if _, exists := actionProps[field]; !exists {
+			t.Errorf("expected %q in next_actions.items.properties", field)
+		}
 	}
 }
 

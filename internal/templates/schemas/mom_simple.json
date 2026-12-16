@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["meeting_title", "meeting_date", "agenda", "topics"],
+  "properties": {
+    "meeting_title": {
+      "type": "string"
+    },
+    "meeting_date": {
+      "type": "string"
+    },
+    "agenda": {
+      "type": "string"
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["topic_title", "notes", "next_actions"],
+        "properties": {
+          "topic_title": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next_actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["pic", "action", "target"],
+              "properties": {
+                "pic": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

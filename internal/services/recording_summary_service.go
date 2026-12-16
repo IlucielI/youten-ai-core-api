@@ -138,14 +138,7 @@ func (s *Service) RegenerateSummary(ctx context.Context, id uuid.UUID, ownership
 	}
 
 	// Conflict protection: check if currently actively processing
-	switch strings.ToUpper(strings.TrimSpace(rec.Status)) {
-	case models.RecordingStatusPending,
-		models.RecordingStatusQueued,
-		models.RecordingStatusValidating,
-		models.RecordingStatusExtracting,
-		models.RecordingStatusTranscribing,
-		models.RecordingStatusSummarizing,
-		models.RecordingStatusIndexing:
+	if isRecordingActivelyProcessing(rec.Status) {
 		return nil, constants.ErrConflictProcessing
 	}
 
@@ -354,6 +347,55 @@ func (s *Service) ActivateSummaryVersion(ctx context.Context, id uuid.UUID, vers
 
 	resp := toSummaryVersionResponse(*activated)
 	return &resp, nil
+}
+
+// UpdateSummary updates a summary version's structured_data and markdown_content in-place.
+func (s *Service) UpdateSummary(ctx context.Context, id uuid.UUID, versionID string, ownershipToken string, req dtos.UpdateSummaryRequest) (*dtos.SummaryVersionResponse, error) {
+	rec, err := s.repo.FindRecordingByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, constants.ErrRecordingNotFound
+		}
+		return nil, fmt.Errorf("failed to lookup recording: %w", err)
+	}
+
+	if !s.authorizeRecordingAccess(ctx, rec, ownershipToken, dtos.RecordingAccessPolicy{}) {
+		return nil, constants.ErrForbidden
+	}
+
+	if isRecordingActivelyProcessing(rec.Status) {
+		return nil, constants.ErrConflictProcessing
+	}
+
+	var markdownContent string
+	if req.MarkdownContent != nil && strings.TrimSpace(*req.MarkdownContent) != "" {
+		markdownContent = *req.MarkdownContent
+	} else {
+		markdownContent = AssembleStructuredMarkdown(req.StructuredData, "")
+	}
+
+	updated, err := s.repo.UpdateSummaryVersion(ctx, rec.ID, versionID, models.JSONMap(req.StructuredData), markdownContent)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := toSummaryVersionResponse(*updated)
+	return &resp, nil
+}
+
+func isRecordingActivelyProcessing(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case models.RecordingStatusPending,
+		models.RecordingStatusQueued,
+		models.RecordingStatusValidating,
+		models.RecordingStatusExtracting,
+		models.RecordingStatusTranscribing,
+		models.RecordingStatusSummarizing,
+		models.RecordingStatusIndexing:
+		return true
+	default:
+		return false
+	}
 }
 
 const (

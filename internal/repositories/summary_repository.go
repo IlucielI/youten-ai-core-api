@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -131,25 +132,35 @@ func (r *Repositories) SaveNewSummaryVersion(ctx context.Context, summary *model
 	})
 }
 
+func findSummaryByVersionOrID(db *gorm.DB, recordingID uuid.UUID, versionID string) (*models.Summary, error) {
+	query := db.Where("recording_id = ?", recordingID)
+	if targetUUID, err := uuid.Parse(versionID); err == nil {
+		query = query.Where("id = ?", targetUUID)
+	} else if targetVer, err := strconv.Atoi(versionID); err == nil {
+		query = query.Where("version = ?", targetVer)
+	} else {
+		return nil, constants.ErrSummaryNotFound
+	}
+
+	var target models.Summary
+	if err := query.First(&target).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, constants.ErrSummaryNotFound
+		}
+		return nil, err
+	}
+	return &target, nil
+}
+
 // ActivateSummaryVersion transactionally deactivates all summaries for a recording and activates the target version by UUID or version number.
 func (r *Repositories) ActivateSummaryVersion(ctx context.Context, recordingID uuid.UUID, versionID string) (*models.Summary, error) {
-	var target models.Summary
+	var target *models.Summary
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Where("recording_id = ?", recordingID)
-		if targetUUID, err := uuid.Parse(versionID); err == nil {
-			query = query.Where("id = ?", targetUUID)
-		} else if targetVer, err := strconv.Atoi(versionID); err == nil {
-			query = query.Where("version = ?", targetVer)
-		} else {
-			return constants.ErrSummaryNotFound
-		}
-
-		if err := query.First(&target).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return constants.ErrSummaryNotFound
-			}
+		found, err := findSummaryByVersionOrID(tx, recordingID, versionID)
+		if err != nil {
 			return err
 		}
+		target = found
 
 		if err := tx.Model(&models.Summary{}).
 			Where("recording_id = ?", recordingID).
@@ -169,6 +180,39 @@ func (r *Repositories) ActivateSummaryVersion(ctx context.Context, recordingID u
 	if err != nil {
 		return nil, err
 	}
-	return &target, nil
+	return target, nil
+}
+
+// UpdateSummaryVersion resolves a summary version by UUID or version number and updates its structured_data, markdown_content, and updated_at in-place.
+func (r *Repositories) UpdateSummaryVersion(ctx context.Context, recordingID uuid.UUID, versionID string, structuredData models.JSONMap, markdownContent string) (*models.Summary, error) {
+	var target *models.Summary
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		found, err := findSummaryByVersionOrID(tx, recordingID, versionID)
+		if err != nil {
+			return err
+		}
+		target = found
+
+		now := time.Now()
+		updates := map[string]interface{}{
+			"structured_data":  structuredData,
+			"markdown_content": markdownContent,
+			"updated_at":       now,
+		}
+		if err := tx.Model(&models.Summary{}).
+			Where("id = ?", target.ID).
+			Updates(updates).Error; err != nil {
+			return err
+		}
+
+		target.StructuredData = structuredData
+		target.MarkdownContent = markdownContent
+		target.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return target, nil
 }
 

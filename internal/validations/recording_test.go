@@ -396,3 +396,46 @@ func TestValidateUpdateTranscriptSegmentRequest(t *testing.T) {
 	}
 }
 
+func TestValidateUpdateSummaryRequest(t *testing.T) {
+	if err := validations.ValidateUpdateSummaryRequest(nil); err == nil {
+		t.Fatal("expected error for nil UpdateSummaryRequest")
+	}
+
+	tests := []struct {
+		name    string
+		req     dtos.UpdateSummaryRequest
+		wantErr bool
+	}{
+		{
+			name: "valid structured data",
+			req: dtos.UpdateSummaryRequest{
+				StructuredData: map[string]interface{}{"summary": "Updated"},
+			},
+			wantErr: false,
+		},
+		{
+			name: "nil structured data",
+			req: dtos.UpdateSummaryRequest{
+				StructuredData: nil,
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty structured data",
+			req: dtos.UpdateSummaryRequest{
+				StructuredData: map[string]interface{}{},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validations.ValidateUpdateSummaryRequest(&tc.req)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+

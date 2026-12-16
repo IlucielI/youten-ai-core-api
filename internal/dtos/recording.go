@@ -425,6 +425,23 @@ func (r RegenerateSummaryRequest) Validate() error {
 	)
 }
 
+// UpdateSummaryRequest defines payload for editing an existing summary version in-place.
+type UpdateSummaryRequest struct {
+	StructuredData  map[string]interface{} `json:"structured_data"`
+	MarkdownContent *string                `json:"markdown_content,omitempty"`
+	OwnershipToken  string                 `json:"ownership_token,omitempty"`
+}
+
+// Validate validates in-place summary update options.
+func (r UpdateSummaryRequest) Validate() error {
+	if len(r.StructuredData) == 0 {
+		return validation.Errors{
+			"structured_data": validation.NewError("validation_required", "structured_data is required and must be a non-empty JSON object"),
+		}
+	}
+	return nil
+}
+
 // SummaryVersionResponse represents a summary version returned after generation or listing.
 type SummaryVersionResponse struct {
 	ID               string                 `json:"id"`

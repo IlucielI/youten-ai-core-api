@@ -488,3 +488,28 @@ func TestRegenerateSummaryRequest_Validate(t *testing.T) {
 		t.Error("expected validation error for TargetAudience exceeding 200 chars")
 	}
 }
+
+func TestUpdateSummaryRequest_Validate(t *testing.T) {
+	md := "## Updated"
+	validReq := dtos.UpdateSummaryRequest{
+		StructuredData: map[string]interface{}{
+			"summary": "Updated summary",
+		},
+		MarkdownContent: &md,
+	}
+	if err := validReq.Validate(); err != nil {
+		t.Fatalf("expected valid update summary request, got error: %v", err)
+	}
+
+	nilDataReq := dtos.UpdateSummaryRequest{}
+	if err := nilDataReq.Validate(); err == nil {
+		t.Error("expected validation error for nil structured_data")
+	}
+
+	emptyDataReq := dtos.UpdateSummaryRequest{
+		StructuredData: map[string]interface{}{},
+	}
+	if err := emptyDataReq.Validate(); err == nil {
+		t.Error("expected validation error for empty structured_data")
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/models"
 	"code-base-golang/internal/pkg/ctxmeta"
+	"code-base-golang/internal/services"
 )
 
 func TestService_UpdateTranscriptSpeakers_NotFound(t *testing.T) {
@@ -908,6 +909,134 @@ func TestService_ActivateSummaryVersion_Success_AuthenticatedOwnerWithVersionInt
 
 	if resp.ID != targetSumID.String() || resp.Version != 3 || !resp.IsActive {
 		t.Errorf("unexpected activated response: %+v", resp)
+	}
+}
+
+func TestService_UpdateSummary_NotFound_Recording(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	_, err := svc.UpdateSummary(context.Background(), recID, "1", "token", dtos.UpdateSummaryRequest{
+		StructuredData: map[string]interface{}{"summary": "edited"},
+	})
+	if !errors.Is(err, constants.ErrRecordingNotFound) {
+		t.Fatalf("expected ErrRecordingNotFound, got %v", err)
+	}
+}
+
+func TestService_UpdateSummary_Forbidden(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "user_id"}).
+			AddRow(recID, "real-token", nil))
+
+	_, err := svc.UpdateSummary(context.Background(), recID, "1", "wrong-token", dtos.UpdateSummaryRequest{
+		StructuredData: map[string]interface{}{"summary": "edited"},
+	})
+	if !errors.Is(err, constants.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+}
+
+func TestService_UpdateSummary_ConflictProcessing(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	guestToken := "guest-token"
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "user_id", "status"}).
+			AddRow(recID, guestToken, nil, models.RecordingStatusSummarizing))
+
+	_, err := svc.UpdateSummary(context.Background(), recID, "1", guestToken, dtos.UpdateSummaryRequest{
+		StructuredData: map[string]interface{}{"summary": "edited"},
+	})
+	if !errors.Is(err, constants.ErrConflictProcessing) {
+		t.Fatalf("expected ErrConflictProcessing, got %v", err)
+	}
+}
+
+func TestService_UpdateSummary_Success_AutoRenderMarkdown(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	targetSumID := uuid.New()
+	guestToken := "guest-token"
+	blankMD := "   "
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "user_id", "status"}).
+			AddRow(recID, guestToken, nil, models.RecordingStatusCompleted))
+
+	structuredData := map[string]interface{}{
+		"summary": "Edited executive summary",
+	}
+	expectedMD := services.AssembleStructuredMarkdown(structuredData, "")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND id = \$2.*LIMIT \$3`).
+		WithArgs(recID, targetSumID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "template_category", "structured_data", "markdown_content", "is_active", "created_at"}).
+			AddRow(targetSumID, recID, 1, "GENERAL", models.JSONMap{"summary": "old"}, "# Old", true, time.Now()))
+	mock.ExpectExec(`UPDATE "summaries" SET "markdown_content"=\$1,"structured_data"=\$2,"updated_at"=\$3 WHERE id = \$4`).
+		WithArgs(expectedMD, sqlmock.AnyArg(), sqlmock.AnyArg(), targetSumID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	resp, err := svc.UpdateSummary(context.Background(), recID, targetSumID.String(), guestToken, dtos.UpdateSummaryRequest{
+		StructuredData:  structuredData,
+		MarkdownContent: &blankMD,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.MarkdownContent != expectedMD {
+		t.Errorf("expected auto-rendered markdown %q, got %q", expectedMD, resp.MarkdownContent)
+	}
+	if resp.StructuredData["summary"] != "Edited executive summary" {
+		t.Errorf("expected updated structured_data, got %+v", resp.StructuredData)
+	}
+}
+
+func TestService_UpdateSummary_Success_ExplicitMarkdownAndVersionInt(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	recID := uuid.New()
+	targetSumID := uuid.New()
+	userID := uuid.New()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID})
+	explicitMD := "## Custom Markdown\n\nEdited details."
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "user_id", "status"}).
+			AddRow(recID, "token", &userID, models.RecordingStatusCompleted))
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND version = \$2.*LIMIT \$3`).
+		WithArgs(recID, 2, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "template_category", "structured_data", "markdown_content", "is_active", "created_at"}).
+			AddRow(targetSumID, recID, 2, "MOM", models.JSONMap{"summary": "old"}, "# Old", false, time.Now()))
+	mock.ExpectExec(`UPDATE "summaries" SET "markdown_content"=\$1,"structured_data"=\$2,"updated_at"=\$3 WHERE id = \$4`).
+		WithArgs(explicitMD, sqlmock.AnyArg(), sqlmock.AnyArg(), targetSumID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	resp, err := svc.UpdateSummary(ctx, recID, "2", "", dtos.UpdateSummaryRequest{
+		StructuredData:  map[string]interface{}{"summary": "Updated"},
+		MarkdownContent: &explicitMD,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.MarkdownContent != explicitMD || resp.Version != 2 {
+		t.Errorf("unexpected response: %+v", resp)
 	}
 }
 

@@ -466,6 +466,12 @@ routes:
     handler: ActivateSummaryVersion
     auth: true
 
+  # Update a specific summary version in-place.
+  - method: PATCH
+    path: /v1/recordings/:id/summaries/:versionId
+    handler: UpdateSummary
+    auth: true
+
   # Create a timestamped inline comment.
   - method: POST
     path: /v1/recordings/:id/comments

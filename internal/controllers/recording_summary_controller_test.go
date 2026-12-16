@@ -939,6 +939,146 @@ func TestControllers_ActivateSummaryVersion_Success_AuthenticatedOwner(t *testin
 	}
 }
 
+func TestControllers_UpdateSummary_InvalidID(t *testing.T) {
+	ctrls, _, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{
+		{Key: "id", Value: "invalid-uuid"},
+		{Key: "versionId", Value: "1"},
+	}
+	req, _ := http.NewRequest(http.MethodPatch, "/v1/recordings/invalid-uuid/summaries/1", strings.NewReader(`{"structured_data":{"summary":"ok"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+
+	ctrls.UpdateSummary(c)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request, got %d", w.Code)
+	}
+}
+
+func TestControllers_UpdateSummary_InvalidPayload(t *testing.T) {
+	ctrls, _, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{
+		{Key: "id", Value: recID.String()},
+		{Key: "versionId", Value: "1"},
+	}
+	req, _ := http.NewRequest(http.MethodPatch, "/v1/recordings/"+recID.String()+"/summaries/1", strings.NewReader(`{"structured_data":{}}`))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+
+	ctrls.UpdateSummary(c)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for empty structured_data, got %d (body: %s)", w.Code, w.Body.String())
+	}
+}
+
+func TestControllers_UpdateSummary_Success_GuestWithHeader(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	targetSumID := uuid.New()
+	guestToken := "guest-token"
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{
+		{Key: "id", Value: recID.String()},
+		{Key: "versionId", Value: targetSumID.String()},
+	}
+	req, _ := http.NewRequest(http.MethodPatch, "/v1/recordings/"+recID.String()+"/summaries/"+targetSumID.String(), strings.NewReader(`{"structured_data":{"summary":"Edited via API"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Ownership-Token", guestToken)
+	c.Request = req
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "user_id", "status"}).
+			AddRow(recID, guestToken, nil, models.RecordingStatusCompleted))
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND id = \$2.*LIMIT \$3`).
+		WithArgs(recID, targetSumID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "template_category", "structured_data", "markdown_content", "is_active", "created_at"}).
+			AddRow(targetSumID, recID, 1, "MOM", models.JSONMap{"summary": "old"}, "# Old", true, time.Now()))
+	mock.ExpectExec(`UPDATE "summaries" SET "markdown_content"=\$1,"structured_data"=\$2,"updated_at"=\$3 WHERE id = \$4`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), targetSumID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	ctrls.UpdateSummary(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (body: %s)", w.Code, w.Body.String())
+	}
+
+	var resp dtos.APIResponse[dtos.SummaryVersionResponse]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to decode response json: %v", err)
+	}
+	if resp.Data.ID != targetSumID.String() || resp.Data.StructuredData["summary"] != "Edited via API" {
+		t.Errorf("unexpected updated response data: %+v", resp.Data)
+	}
+}
+
+func TestControllers_UpdateSummary_Success_AuthenticatedOwner(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	recID := uuid.New()
+	targetSumID := uuid.New()
+	userID := uuid.New()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{
+		{Key: "id", Value: recID.String()},
+		{Key: "versionId", Value: "2"},
+	}
+	req, _ := http.NewRequest(http.MethodPatch, "/v1/recordings/"+recID.String()+"/summaries/2", strings.NewReader(`{"structured_data":{"summary":"Edited by owner"},"markdown_content":"## Custom MD"}`))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req.WithContext(ctxmeta.WithAuthUser(req.Context(), ctxmeta.AuthUser{UserID: userID}))
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "user_id", "status"}).
+			AddRow(recID, "token", &userID, models.RecordingStatusCompleted))
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND version = \$2.*LIMIT \$3`).
+		WithArgs(recID, 2, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "template_category", "structured_data", "markdown_content", "is_active", "created_at"}).
+			AddRow(targetSumID, recID, 2, "MOM", models.JSONMap{"summary": "old"}, "# Old", false, time.Now()))
+	mock.ExpectExec(`UPDATE "summaries" SET "markdown_content"=\$1,"structured_data"=\$2,"updated_at"=\$3 WHERE id = \$4`).
+		WithArgs("## Custom MD", sqlmock.AnyArg(), sqlmock.AnyArg(), targetSumID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	ctrls.UpdateSummary(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (body: %s)", w.Code, w.Body.String())
+	}
+
+	var resp dtos.APIResponse[dtos.SummaryVersionResponse]
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to decode response json: %v", err)
+	}
+	if resp.Data.MarkdownContent != "## Custom MD" || resp.Data.Version != 2 {
+		t.Errorf("unexpected updated response data: %+v", resp.Data)
+	}
+}
+
 func TestControllers_ExportRecording_InvalidUUID(t *testing.T) {
 	ctrls, _, _, cleanup := setupRecordingTestControllers(t)
 	defer cleanup()

@@ -166,6 +166,43 @@ func (c *Controllers) ActivateSummaryVersion(ctx *gin.Context) {
 	c.respondOK(ctx, "summary version activated successfully", resp)
 }
 
+// UpdateSummary handles updating a specific summary version's structured_data and markdown_content in-place.
+func (c *Controllers) UpdateSummary(ctx *gin.Context) {
+	idParam := ctx.Param("id")
+	id, err := uuid.Parse(idParam)
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.Wrap(err))
+		return
+	}
+
+	versionID := strings.TrimSpace(ctx.Param("versionId"))
+	if versionID == "" {
+		c.wrapError(ctx, constants.ErrBadRequest)
+		return
+	}
+
+	var req dtos.UpdateSummaryRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
+		return
+	}
+
+	if err := validations.ValidateUpdateSummaryRequest(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
+		return
+	}
+
+	ownershipToken := c.extractOwnershipToken(ctx, req.OwnershipToken)
+
+	resp, err := c.svc.UpdateSummary(ctx.Request.Context(), id, versionID, ownershipToken, req)
+	if err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondOK(ctx, "summary updated successfully", resp)
+}
+
 // ExportRecording handles downloading meeting MOM and transcript in multiple formats (markdown, txt, json, pdf).
 func (c *Controllers) ExportRecording(ctx *gin.Context) {
 	if c == nil {

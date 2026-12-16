@@ -90,6 +90,14 @@ func ValidateRegenerateSummaryRequest(r *dtos.RegenerateSummaryRequest) error {
 	return r.Validate()
 }
 
+// ValidateUpdateSummaryRequest validates an in-place summary update payload.
+func ValidateUpdateSummaryRequest(r *dtos.UpdateSummaryRequest) error {
+	if r == nil {
+		return validation.NewError("validation_required", "request payload cannot be nil")
+	}
+	return r.Validate()
+}
+
 // ValidateCreateCommentRequest validates an inline comment creation payload.
 func ValidateCreateCommentRequest(r *dtos.CreateCommentRequest) error {
 	return validation.ValidateStruct(r,

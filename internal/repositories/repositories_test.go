@@ -267,6 +267,58 @@ func TestRepositories_SummaryVersionOperations(t *testing.T) {
 		t.Fatalf("expected ErrSummaryNotFound, got %v", err)
 	}
 
+	// 8. UpdateSummaryVersion - Success by UUID
+	updatedData := models.JSONMap{"summary": "edited summary"}
+	updatedMD := "## Edited Summary"
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND id = \$2.*LIMIT \$3`).
+		WithArgs(recID, targetSumID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "is_active"}).
+			AddRow(targetSumID, recID, 1, true))
+	mock.ExpectExec(`UPDATE "summaries" SET "markdown_content"=\$1,"structured_data"=\$2,"updated_at"=\$3 WHERE id = \$4`).
+		WithArgs(updatedMD, sqlmock.AnyArg(), sqlmock.AnyArg(), targetSumID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	updSum, err := repo.UpdateSummaryVersion(context.Background(), recID, targetSumID.String(), updatedData, updatedMD)
+	if err != nil {
+		t.Fatalf("unexpected error updating summary version: %v", err)
+	}
+	if updSum.MarkdownContent != updatedMD || updSum.StructuredData["summary"] != "edited summary" {
+		t.Errorf("unexpected updated summary: %+v", updSum)
+	}
+
+	// 9. UpdateSummaryVersion - Success by Version Number
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND version = \$2.*LIMIT \$3`).
+		WithArgs(recID, 2, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "is_active"}).
+			AddRow(targetSumID, recID, 2, false))
+	mock.ExpectExec(`UPDATE "summaries" SET "markdown_content"=\$1,"structured_data"=\$2,"updated_at"=\$3 WHERE id = \$4`).
+		WithArgs(updatedMD, sqlmock.AnyArg(), sqlmock.AnyArg(), targetSumID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	updSumByVer, err := repo.UpdateSummaryVersion(context.Background(), recID, "2", updatedData, updatedMD)
+	if err != nil {
+		t.Fatalf("unexpected error updating summary version by number: %v", err)
+	}
+	if updSumByVer.Version != 2 {
+		t.Errorf("expected version 2, got %d", updSumByVer.Version)
+	}
+
+	// 10. UpdateSummaryVersion - Not Found
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND id = \$2.*LIMIT \$3`).
+		WithArgs(recID, missingSumID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectRollback()
+
+	_, err = repo.UpdateSummaryVersion(context.Background(), recID, missingSumID.String(), updatedData, updatedMD)
+	if !errors.Is(err, constants.ErrSummaryNotFound) {
+		t.Fatalf("expected ErrSummaryNotFound, got %v", err)
+	}
+
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unfulfilled expectations: %v", err)
 	}

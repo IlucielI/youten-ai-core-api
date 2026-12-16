@@ -186,3 +186,142 @@ func TestService_GetAdminAIUsageLogs(t *testing.T) {
 	assert.Equal(t, "user@example.com", *resp.Items[0].UserEmail)
 	assert.Equal(t, "Team Standup", *resp.Items[0].RecordingTitle)
 }
+
+func TestService_GetUserAIUsageStats_UserScoped(t *testing.T) {
+	svc, mock, cleanup := setupTestAIUsageService(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uuid.New()
+	recID := uuid.New()
+	logID := uuid.New()
+	now := time.Now()
+
+	filter := dtos.UserAIUsageFilter{
+		StartDate:   "2026-12-01",
+		EndDate:     "2026-12-16",
+		ServiceType: "llm_summary",
+		Page:        1,
+		Limit:       10,
+	}
+
+	// 1. Count
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM "ai_usage_logs" WHERE user_id = $1 AND service_type = $2 AND created_at >= $3 AND created_at <= $4`)).
+		WithArgs(userID, "llm_summary", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	// 2. Summary
+	mock.ExpectQuery(`SELECT COALESCE\(SUM\(prompt_tokens\), 0\) AS total_prompt_tokens.*FROM "ai_usage_logs"`).
+		WithArgs(userID, "llm_summary", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"total_prompt_tokens", "total_completion_tokens", "total_tokens", "total_audio_seconds", "total_requests"}).
+			AddRow(120, 80, 200, 0.0, 1))
+
+	// 3. Daily trend
+	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs"`).
+		WithArgs(userID, "llm_summary", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"date", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}).
+			AddRow("2026-12-16", 120, 80, 200, 0.0, 1))
+
+	// 4. Breakdown
+	mock.ExpectQuery(`SELECT "service_type","model_name".*FROM "ai_usage_logs"`).
+		WithArgs(userID, "llm_summary", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"service_type", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}).
+			AddRow("llm_summary", "gpt-4o-mini", 120, 80, 200, 0.0, 1))
+
+	// 5. Find logs
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "ai_usage_logs" WHERE user_id = $1 AND service_type = $2 AND created_at >= $3 AND created_at <= $4 ORDER BY created_at DESC LIMIT $5`)).
+		WithArgs(userID, "llm_summary", sqlmock.AnyArg(), sqlmock.AnyArg(), 10).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "recording_id", "service_type", "provider", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "created_at"}).
+			AddRow(logID, userID, recID, "llm_summary", "omniroute", "gpt-4o-mini", 120, 80, 200, now))
+
+	// 6. Preload Recording
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "recordings" WHERE "recordings"."id" = $1 AND "recordings"."deleted_at" IS NULL`)).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title"}).AddRow(recID, "Team Standup"))
+
+	resp, err := svc.GetUserAIUsageStats(ctx, userID, filter)
+	assert.NoError(t, err)
+	assert.NotNil(t, resp)
+	assert.Equal(t, int64(1), resp.Pagination.TotalItems)
+	assert.Equal(t, int64(200), resp.Summary.TotalTokens)
+	assert.Equal(t, int64(1), resp.Summary.TotalRequests)
+	assert.Len(t, resp.DailyTrend, 1)
+	assert.Len(t, resp.Breakdown, 1)
+	assert.Len(t, resp.Items, 1)
+	assert.NotNil(t, resp.Items[0].RecordingTitle)
+	assert.Equal(t, "Team Standup", *resp.Items[0].RecordingTitle)
+}
+
+func TestService_GetUserAIUsageStats_WorkspaceAuthorized(t *testing.T) {
+	svc, mock, cleanup := setupTestAIUsageService(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uuid.New()
+	wsID := uuid.New()
+	wsIDStr := wsID.String()
+
+	// Membership check passes
+	mock.ExpectQuery(`SELECT \* FROM "workspace_members" WHERE \(workspace_id = \$1 AND user_id = \$2\) AND "workspace_members"\."deleted_at" IS NULL`).
+		WithArgs(wsID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "workspace_id", "user_id", "role"}).
+			AddRow(uuid.New(), wsID, userID, "member"))
+
+	// 1. Count
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM "ai_usage_logs" WHERE workspace_id = $1`)).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+
+	// 2. Summary
+	mock.ExpectQuery(`SELECT COALESCE\(SUM\(prompt_tokens\), 0\) AS total_prompt_tokens.*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"total_prompt_tokens", "total_completion_tokens", "total_tokens", "total_audio_seconds", "total_requests"}).
+			AddRow(0, 0, 0, 0.0, 0))
+
+	// 3. Daily trend
+	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"date", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}))
+
+	// 4. Breakdown
+	mock.ExpectQuery(`SELECT "service_type","model_name".*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"service_type", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}))
+
+	// 5. Find logs
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "ai_usage_logs" WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2`)).
+		WithArgs(wsID, 20).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	resp, err := svc.GetUserAIUsageStats(ctx, userID, dtos.UserAIUsageFilter{WorkspaceID: &wsIDStr})
+	assert.NoError(t, err)
+	assert.NotNil(t, resp)
+	assert.Equal(t, int64(0), resp.Summary.TotalRequests)
+}
+
+func TestService_GetUserAIUsageStats_WorkspaceForbidden(t *testing.T) {
+	svc, mock, cleanup := setupTestAIUsageService(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uuid.New()
+	wsID := uuid.New()
+	wsIDStr := wsID.String()
+
+	mock.ExpectQuery(`SELECT \* FROM "workspace_members" WHERE \(workspace_id = \$1 AND user_id = \$2\) AND "workspace_members"\."deleted_at" IS NULL`).
+		WithArgs(wsID, userID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	resp, err := svc.GetUserAIUsageStats(ctx, userID, dtos.UserAIUsageFilter{WorkspaceID: &wsIDStr})
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, constants.ErrForbidden)
+}
+
+func TestService_GetUserAIUsageStats_Unauthorized(t *testing.T) {
+	svc, _, cleanup := setupTestAIUsageService(t)
+	defer cleanup()
+
+	resp, err := svc.GetUserAIUsageStats(context.Background(), uuid.Nil, dtos.UserAIUsageFilter{})
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, constants.ErrUnauthorized)
+}

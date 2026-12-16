@@ -601,6 +601,12 @@ routes:
     handler: ToggleEventAutoRecord
     auth: true
 
+  # Retrieve AI token and duration usage statistics for the authenticated user or workspace.
+  - method: GET
+    path: /v1/usage/ai
+    handler: GetUserAIUsage
+    auth: true
+
   # Authenticate staff administrator credentials and issue admin access token (CMS).
   - method: POST
     path: /v1/admin/login

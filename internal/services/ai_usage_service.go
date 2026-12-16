@@ -2,11 +2,13 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
@@ -199,6 +201,106 @@ func (s *Service) GetAdminAIUsageLogs(ctx context.Context, f dtos.AdminAIUsageFi
 		Summary:    summary,
 		Pagination: dtos.NewPaginationMeta(f.Page, f.Limit, total),
 	}, nil
+}
+
+// GetUserAIUsageStats returns aggregated AI usage KPIs, daily trends, service/model breakdown,
+// and paginated usage logs scoped to the authenticated user or an authorized workspace.
+func (s *Service) GetUserAIUsageStats(ctx context.Context, userID uuid.UUID, filter dtos.UserAIUsageFilter) (*dtos.UserAIUsageResponse, error) {
+	if userID == uuid.Nil {
+		return nil, constants.ErrUnauthorized
+	}
+
+	filter.SetDefaults()
+	if err := filter.Validate(); err != nil {
+		return nil, constants.ErrBadRequest.WithMessage(err.Error())
+	}
+
+	repoFilter := repositories.UserAIUsageFilter{
+		ServiceType: strings.TrimSpace(filter.ServiceType),
+		Limit:       filter.Limit,
+		Offset:      (filter.Page - 1) * filter.Limit,
+	}
+
+	if filter.WorkspaceID != nil && strings.TrimSpace(*filter.WorkspaceID) != "" {
+		wsID, err := uuid.Parse(strings.TrimSpace(*filter.WorkspaceID))
+		if err != nil {
+			return nil, constants.ErrBadRequest.WithMessage("invalid workspace_id")
+		}
+		if _, err := s.repo.FindWorkspaceMember(ctx, wsID, userID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, constants.ErrForbidden
+			}
+			return nil, err
+		}
+		repoFilter.WorkspaceID = &wsID
+	}
+
+	if strings.TrimSpace(filter.StartDate) != "" {
+		st, err := parseFlexibleDate(filter.StartDate, false)
+		if err != nil {
+			return nil, constants.ErrBadRequest.WithMessage(err.Error())
+		}
+		repoFilter.StartDate = st
+	}
+
+	if strings.TrimSpace(filter.EndDate) != "" {
+		et, err := parseFlexibleDate(filter.EndDate, true)
+		if err != nil {
+			return nil, constants.ErrBadRequest.WithMessage(err.Error())
+		}
+		repoFilter.EndDate = et
+	}
+
+	summary, daily, breakdown, logs, total, err := s.repo.GetUserAIUsageStats(ctx, userID, repoFilter)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]dtos.UserAIUsageItemDTO, len(logs))
+	for i, l := range logs {
+		var recTitle *string
+		if l.Recording != nil && l.Recording.Title != "" {
+			recTitle = &l.Recording.Title
+		}
+		items[i] = dtos.UserAIUsageItemDTO{
+			ID:               l.ID,
+			WorkspaceID:      l.WorkspaceID,
+			RecordingID:      l.RecordingID,
+			RecordingTitle:   recTitle,
+			ServiceType:      l.ServiceType,
+			Provider:         l.Provider,
+			ModelName:        l.ModelName,
+			PromptTokens:     l.PromptTokens,
+			CompletionTokens: l.CompletionTokens,
+			TotalTokens:      l.TotalTokens,
+			AudioSeconds:     l.AudioSeconds,
+			LatencyMs:        l.LatencyMs,
+			CreatedAt:        l.CreatedAt,
+		}
+	}
+
+	return &dtos.UserAIUsageResponse{
+		Summary:    summary,
+		DailyTrend: daily,
+		Breakdown:  breakdown,
+		Items:      items,
+		Pagination: dtos.NewPaginationMeta(filter.Page, filter.Limit, total),
+	}, nil
+}
+
+func parseFlexibleDate(raw string, endOfDay bool) (*time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return &t, nil
+	}
+	t, err := time.Parse("2006-01-02", trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if endOfDay {
+		t = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, int(time.Second-time.Nanosecond), t.Location())
+	}
+	return &t, nil
 }
 
 // ResolveAIProvider extracts or infers provider identity from model names or fallback configs.

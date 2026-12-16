@@ -124,3 +124,120 @@ func TestRepositories_ListAIUsageLogsFiltered(t *testing.T) {
 	assert.NotNil(t, logs[0].User)
 	assert.Equal(t, "test@example.com", logs[0].User.Email)
 }
+
+func TestRepositories_GetUserAIUsageStats_UserScoped(t *testing.T) {
+	repo, mock, cleanup := setupMockChatDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uuid.New()
+	recID := uuid.New()
+	logID := uuid.New()
+	now := time.Now()
+
+	filter := UserAIUsageFilter{
+		ServiceType: "llm_summary",
+		StartDate:   &now,
+		EndDate:     &now,
+		Limit:       10,
+		Offset:      0,
+	}
+
+	// 1. Count
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM "ai_usage_logs" WHERE user_id = $1 AND service_type = $2 AND created_at >= $3 AND created_at <= $4`)).
+		WithArgs(userID, "llm_summary", now, now).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+
+	// 2. Summary
+	mock.ExpectQuery(`SELECT COALESCE\(SUM\(prompt_tokens\), 0\) AS total_prompt_tokens.*COUNT\(\*\) AS total_requests FROM "ai_usage_logs"`).
+		WithArgs(userID, "llm_summary", now, now).
+		WillReturnRows(sqlmock.NewRows([]string{"total_prompt_tokens", "total_completion_tokens", "total_tokens", "total_audio_seconds", "total_requests"}).
+			AddRow(300, 100, 400, 12.5, 2))
+
+	// 3. Daily trend
+	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs".*GROUP BY DATE\(created_at\) ORDER BY DATE\(created_at\) ASC`).
+		WithArgs(userID, "llm_summary", now, now).
+		WillReturnRows(sqlmock.NewRows([]string{"date", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}).
+			AddRow("2026-12-16", 300, 100, 400, 12.5, 2))
+
+	// 4. Breakdown
+	mock.ExpectQuery(`SELECT "service_type","model_name".*FROM "ai_usage_logs".*GROUP BY service_type, model_name`).
+		WithArgs(userID, "llm_summary", now, now).
+		WillReturnRows(sqlmock.NewRows([]string{"service_type", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}).
+			AddRow("llm_summary", "gpt-4o-mini", 300, 100, 400, 12.5, 2))
+
+	// 5. Paginated items
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "ai_usage_logs" WHERE user_id = $1 AND service_type = $2 AND created_at >= $3 AND created_at <= $4 ORDER BY created_at DESC LIMIT $5`)).
+		WithArgs(userID, "llm_summary", now, now, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "recording_id", "service_type", "provider", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "created_at"}).
+			AddRow(logID, userID, recID, "llm_summary", "openai", "gpt-4o-mini", 150, 50, 200, now))
+
+	// 6. Preload Recording
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "recordings" WHERE "recordings"."id" = $1 AND "recordings"."deleted_at" IS NULL`)).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title"}).AddRow(recID, "Sprint Planning"))
+
+	summary, daily, breakdown, logs, total, err := repo.GetUserAIUsageStats(ctx, userID, filter)
+	assert.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Equal(t, int64(400), summary.TotalTokens)
+	assert.Equal(t, int64(2), summary.TotalRequests)
+	assert.Len(t, daily, 1)
+	assert.Equal(t, "2026-12-16", daily[0].Date)
+	assert.Len(t, breakdown, 1)
+	assert.Equal(t, "gpt-4o-mini", breakdown[0].ModelName)
+	assert.Len(t, logs, 1)
+	assert.NotNil(t, logs[0].Recording)
+	assert.Equal(t, "Sprint Planning", logs[0].Recording.Title)
+}
+
+func TestRepositories_GetUserAIUsageStats_WorkspaceScoped(t *testing.T) {
+	repo, mock, cleanup := setupMockChatDB(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	userID := uuid.New()
+	wsID := uuid.New()
+
+	filter := UserAIUsageFilter{
+		WorkspaceID: &wsID,
+		Limit:       20,
+		Offset:      0,
+	}
+
+	// 1. Count (scoped by workspace_id, not user_id)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM "ai_usage_logs" WHERE workspace_id = $1`)).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+
+	// 2. Summary
+	mock.ExpectQuery(`SELECT COALESCE\(SUM\(prompt_tokens\), 0\) AS total_prompt_tokens.*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"total_prompt_tokens", "total_completion_tokens", "total_tokens", "total_audio_seconds", "total_requests"}).
+			AddRow(0, 0, 0, 0.0, 0))
+
+	// 3. Daily trend
+	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"date", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}))
+
+	// 4. Breakdown
+	mock.ExpectQuery(`SELECT "service_type","model_name".*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+		WithArgs(wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"service_type", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}))
+
+	// 5. Paginated items
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "ai_usage_logs" WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2`)).
+		WithArgs(wsID, 20).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	summary, daily, breakdown, logs, total, err := repo.GetUserAIUsageStats(ctx, userID, filter)
+	assert.NoError(t, err)
+	assert.Equal(t, int64(0), total)
+	assert.Equal(t, int64(0), summary.TotalRequests)
+	assert.NotNil(t, daily)
+	assert.Empty(t, daily)
+	assert.NotNil(t, breakdown)
+	assert.Empty(t, breakdown)
+	assert.Empty(t, logs)
+}

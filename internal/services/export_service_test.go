@@ -1,10 +1,12 @@
 package services_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -1159,4 +1161,213 @@ func TestService_ExportRecordingMOM_IncludesVisualKeyframes_AllFormats(t *testin
 			}
 		})
 	}
+}
+
+func TestService_ExportRecordingMOM_MOMSimple_AllFormats(t *testing.T) {
+	recID := uuid.New()
+	userID := uuid.New()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID})
+
+	momSimpleJSON := `{
+		"meeting_title": "Weekly Product Sync",
+		"meeting_date": "16 Desember 2026",
+		"agenda": "Review sprint progress & Q1 roadmap",
+		"topics": [
+			{
+				"topic_title": "API Performance",
+				"notes": ["Latency P95 turun ke 120ms", "Cache hit rate 92%"],
+				"next_actions": [
+					{"pic": "Budi", "action": "Deploy Redis cluster", "target": "20 Des 2026"},
+					{"pic": "Siti", "action": "Update monitoring dashboard", "target": ""},
+					{"pic": "", "action": "Review load test report", "target": ""}
+				]
+			},
+			{
+				"topic_title": "Mobile Release",
+				"notes": ["Beta build sudah di TestFlight"],
+				"next_actions": []
+			}
+		]
+	}`
+
+	setupMocks := func(mock sqlmock.Sqlmock, templateCategory string) {
+		mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+			WithArgs(recID, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "title", "duration_seconds", "status", "created_at", "user_id"}).
+				AddRow(recID, "Weekly Product Sync", 1800.0, "COMPLETED", now, &userID))
+
+		mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE ORDER BY version DESC.*LIMIT \$2`).
+			WithArgs(recID, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "version", "template_category", "is_active", "markdown_content", "structured_data"}).
+				AddRow(uuid.New(), recID, 1, templateCategory, true, "raw md", momSimpleJSON))
+
+		mock.ExpectQuery(`SELECT \* FROM "transcript_segments" WHERE recording_id = \$1 ORDER BY sequence_order ASC, start_time ASC`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "speaker_name", "speaker_label", "start_time", "end_time", "text"}).
+				AddRow(uuid.New(), recID, "Budi", "Speaker 0", 0.0, 10.0, "Halo semuanya."))
+
+		mock.ExpectQuery(`SELECT \* FROM "chapters" WHERE recording_id = \$1 ORDER BY sequence_order ASC, start_time ASC.*`).
+			WithArgs(recID, 100).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "title", "start_time", "end_time", "summary", "sequence_order"}).
+				AddRow(uuid.New(), recID, "Intro", 0.0, 60.0, "Opening", 1))
+
+		hTitle := "Highlight 1"
+		hNote := "Important"
+		mock.ExpectQuery(`SELECT \* FROM "highlights" WHERE recording_id = \$1 ORDER BY start_time ASC`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "title", "note", "start_time", "end_time"}).
+				AddRow(uuid.New(), recID, &hTitle, &hNote, 5.0, 15.0))
+
+		mock.ExpectQuery(`SELECT \* FROM "video_keyframes" WHERE recording_id = \$1.*`).
+			WithArgs(recID).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "timestamp_seconds", "cue_type", "title", "extracted_text", "visual_summary"}).
+				AddRow(uuid.New(), recID, 10.0, constants.VisualCueTypeSlide, "Slide 1", "Text", "Summary"))
+	}
+
+	assertCleanMOMSimpleContent := func(t *testing.T, content string, checkEnDash bool) {
+		t.Helper()
+		required := []string{
+			"Minutes of Meeting",
+			"Weekly Product Sync",
+			"Tanggal",
+			"16 Desember 2026",
+			"Agenda",
+			"Review sprint progress",
+			"1. API Performance",
+			"2. Mobile Release",
+			"Catatan",
+			"Latency P95 turun ke 120ms",
+			"Next Actions",
+			"Target: 20 Des 2026",
+			"Update monitoring dashboard",
+			"Review load test report",
+		}
+		if checkEnDash {
+			required = append(required,
+				"Budi – Deploy Redis cluster. Target: 20 Des 2026",
+				"Siti – Update monitoring dashboard",
+			)
+		}
+		for _, want := range required {
+			if !strings.Contains(content, want) {
+				t.Errorf("expected %q in output, got:\n%s", want, content)
+			}
+		}
+
+		forbidden := []string{
+			"Transkrip Percakapan",
+			"Sorotan",
+			"Analitik",
+			"Ringkasan Pertemuan",
+			"Informasi Rapat",
+			"Visual Notes",
+			"Halo semuanya.",
+		}
+		for _, bad := range forbidden {
+			if strings.Contains(content, bad) {
+				t.Errorf("did not expect %q in MOM_SIMPLE export, got:\n%s", bad, content)
+			}
+		}
+	}
+
+	for _, format := range []string{"markdown", "txt"} {
+		t.Run(format, func(t *testing.T) {
+			svc, mock, _, _ := setupRecordingTestService(t)
+			setupMocks(mock, constants.TemplateKeyMOMSimple)
+
+			res, err := svc.ExportRecordingMOM(ctx, recID, "", format, "")
+			if err != nil {
+				t.Fatalf("unexpected error for %s: %v", format, err)
+			}
+			assertCleanMOMSimpleContent(t, string(res.Data), true)
+		})
+	}
+
+	t.Run("pdf", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		setupMocks(mock, constants.TemplateKeyMOMSimple)
+
+		res, err := svc.ExportRecordingMOM(ctx, recID, "", "pdf", "")
+		if err != nil {
+			t.Fatalf("unexpected error for pdf: %v", err)
+		}
+		if !bytes.HasPrefix(res.Data, []byte("%PDF-")) {
+			t.Fatalf("expected valid PDF header")
+		}
+		// PDF stream contains ASCII-sanitized text lines directly (uncompressed)
+		assertCleanMOMSimpleContent(t, string(res.Data), false)
+	})
+
+	t.Run("docx", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		setupMocks(mock, constants.TemplateKeyMOMSimple)
+
+		res, err := svc.ExportRecordingMOM(ctx, recID, "", "docx", "")
+		if err != nil {
+			t.Fatalf("unexpected error for docx: %v", err)
+		}
+		if !bytes.HasPrefix(res.Data, []byte("PK\x03\x04")) {
+			t.Fatalf("expected valid DOCX zip header")
+		}
+
+		zr, err := zip.NewReader(bytes.NewReader(res.Data), int64(len(res.Data)))
+		if err != nil {
+			t.Fatalf("failed to open docx zip: %v", err)
+		}
+		var docXML string
+		for _, f := range zr.File {
+			if f.Name != "word/document.xml" {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("failed to open word/document.xml: %v", err)
+			}
+			b, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatalf("failed to read word/document.xml: %v", err)
+			}
+			docXML = string(b)
+			break
+		}
+		if docXML == "" {
+			t.Fatalf("word/document.xml not found in docx archive")
+		}
+		// XML escapes '&' to '&amp;'
+		docXMLUnescaped := strings.ReplaceAll(docXML, "&amp;", "&")
+		assertCleanMOMSimpleContent(t, docXMLUnescaped, true)
+	})
+
+	t.Run("fallback_topics_without_template_category", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		setupMocks(mock, "")
+
+		res, err := svc.ExportRecordingMOM(ctx, recID, "", "markdown", "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertCleanMOMSimpleContent(t, string(res.Data), true)
+	})
+
+	t.Run("json_unchanged", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		setupMocks(mock, constants.TemplateKeyMOMSimple)
+
+		res, err := svc.ExportRecordingMOM(ctx, recID, "", "json", "")
+		if err != nil {
+			t.Fatalf("unexpected error for json: %v", err)
+		}
+		var payload dtos.JSONExportPayload
+		if err := json.Unmarshal(res.Data, &payload); err != nil {
+			t.Fatalf("failed to unmarshal JSON export: %v", err)
+		}
+		if payload.TemplateCategory != constants.TemplateKeyMOMSimple {
+			t.Errorf("expected template category %s, got %s", constants.TemplateKeyMOMSimple, payload.TemplateCategory)
+		}
+		if len(payload.Transcript) != 1 {
+			t.Errorf("expected json export to preserve transcript, got %d segments", len(payload.Transcript))
+		}
+	})
 }

@@ -154,8 +154,12 @@ func (s *Service) ExportRecordingMOM(ctx context.Context, id uuid.UUID, ownershi
 		}, nil
 
 	case constants.ExportFormatPDF:
+		title := rec.Title
+		if isMOMSimpleSummary(summary) {
+			title = extractMOMSimpleDoc(rec, summary).Title
+		}
 		textContent := buildTextExport(rec, summary, chapters, highlights, segments, keyframes)
-		pdfBytes := generateStandardPDF(rec.Title, textContent)
+		pdfBytes := generateStandardPDF(title, textContent)
 		return &dtos.ExportResult{
 			Filename:    baseName + "_mom.pdf",
 			ContentType: "application/pdf",
@@ -1057,6 +1061,10 @@ func computeExportAnalytics(segments []models.TranscriptSegment) *dtos.JSONExpor
 // 3. Sorotan & Bab (Highlights & Chapter Breakdown)
 // 4. Analitik (Conversation & Speaker Analytics)
 func buildMarkdownExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) string {
+	if isMOMSimpleSummary(summary) {
+		return buildMOMSimpleMarkdownExport(rec, summary)
+	}
+
 	var sb strings.Builder
 
 	sb.WriteString(fmt.Sprintf("# %s\n\n", rec.Title))
@@ -1196,6 +1204,10 @@ func buildMarkdownExport(rec *models.Recording, summary *models.Summary, chapter
 // 3. Sorotan & Bab (Highlights & Chapters)
 // 4. Analitik (Conversation & Speaker Analytics)
 func buildTextExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) string {
+	if isMOMSimpleSummary(summary) {
+		return buildMOMSimpleTextExport(rec, summary)
+	}
+
 	var sb strings.Builder
 
 	border := strings.Repeat("=", 72)
@@ -1489,7 +1501,8 @@ func WrapTextLine(line string, maxLen int) []string {
 // the exported MOM text with neat word wrapping and margins.
 func generateStandardPDF(title string, textContent string) []byte {
 	// Clean text and break into lines safely
-	sanitized := regexp.MustCompile(`[^\x20-\x7E\n]`).ReplaceAllString(textContent, " ")
+	normalized := strings.NewReplacer("\u2013", "-", "\u2014", "-").Replace(textContent)
+	sanitized := regexp.MustCompile(`[^\x20-\x7E\n]`).ReplaceAllString(normalized, " ")
 	rawLines := strings.Split(sanitized, "\n")
 
 	var wrappedLines []string
@@ -1586,6 +1599,10 @@ func generateStandardPDF(title string, textContent string) []byte {
 // buildDocxExport compiles a comprehensive, executive-ready Office Open XML (.docx) document
 // containing meeting metadata, executive summary, action items, chapters, and diarized transcript.
 func buildDocxExport(rec *models.Recording, summary *models.Summary, chapters []models.Chapter, highlights []models.Highlight, segments []models.TranscriptSegment, keyframes []models.VideoKeyframe) ([]byte, error) {
+	if isMOMSimpleSummary(summary) {
+		return buildMOMSimpleDocxExport(rec, summary)
+	}
+
 	doc := docx.New()
 
 	// 1. Title
@@ -1717,5 +1734,264 @@ func buildDocxExport(rec *models.Recording, summary *models.Summary, chapters []
 
 	return doc.Bytes()
 }
+
+type momSimpleDoc struct {
+	Title  string
+	Date   string
+	Agenda string
+	Topics []momSimpleTopic
+}
+
+type momSimpleTopic struct {
+	Title       string
+	Notes       []string
+	NextActions []string
+}
+
+func isMOMSimpleSummary(summary *models.Summary) bool {
+	if summary == nil {
+		return false
+	}
+	return summary.TemplateCategory == constants.TemplateKeyMOMSimple || hasMOMSimpleTopicsOnly(summary)
+}
+
+func hasMOMSimpleTopicsOnly(summary *models.Summary) bool {
+	data, _ := parseSummaryData(summary)
+	if len(data) == 0 {
+		return false
+	}
+	if rawDisc, ok := data["discussion_topics"].([]interface{}); ok && len(rawDisc) > 0 {
+		return false
+	}
+	rawTopics, ok := data["topics"].([]interface{})
+	return ok && hasRenderableItems(rawTopics)
+}
+
+func extractMOMSimpleDoc(rec *models.Recording, summary *models.Summary) momSimpleDoc {
+	data, _ := parseSummaryData(summary)
+
+	title := extractFirstString(data, "meeting_title", "title")
+	if title == "" && rec != nil {
+		title = strings.TrimSpace(rec.Title)
+	}
+	if title == "" {
+		title = "Minutes of Meeting"
+	}
+	if !strings.HasPrefix(strings.ToLower(title), "minutes of meeting") {
+		title = "Minutes of Meeting – " + title
+	}
+
+	date := extractFirstString(data, "meeting_date")
+	if date == "" && rec != nil {
+		date = rec.CreatedAt.Format("2006-01-02")
+	}
+
+	doc := momSimpleDoc{
+		Title:  title,
+		Date:   date,
+		Agenda: extractFirstString(data, "agenda"),
+	}
+
+	rawTopics, ok := data["topics"].([]interface{})
+	if !ok {
+		return doc
+	}
+
+	for _, raw := range rawTopics {
+		topicMap, ok := raw.(map[string]interface{})
+		if !ok || len(topicMap) == 0 {
+			continue
+		}
+		topic := extractSingleMOMSimpleTopic(topicMap, len(doc.Topics)+1)
+		if topic == nil {
+			continue
+		}
+		doc.Topics = append(doc.Topics, *topic)
+	}
+
+	return doc
+}
+
+func extractSingleMOMSimpleTopic(topicMap map[string]interface{}, index int) *momSimpleTopic {
+	topicTitle := extractFirstString(topicMap, "topic_title", "topic", "title")
+	notes := extractStringSlice(topicMap, "notes")
+	nextActions := extractMOMSimpleNextActions(topicMap["next_actions"])
+
+	if topicTitle == "" && len(notes) == 0 && len(nextActions) == 0 {
+		return nil
+	}
+	if topicTitle == "" {
+		topicTitle = fmt.Sprintf("Topik %d", index)
+	}
+
+	return &momSimpleTopic{
+		Title:       topicTitle,
+		Notes:       notes,
+		NextActions: nextActions,
+	}
+}
+
+func extractMOMSimpleNextActions(raw interface{}) []string {
+	rawActions, ok := raw.([]interface{})
+	if !ok || len(rawActions) == 0 {
+		return nil
+	}
+
+	var actions []string
+	for _, item := range rawActions {
+		actionMap, ok := item.(map[string]interface{})
+		if !ok || len(actionMap) == 0 {
+			continue
+		}
+		if formatted := formatMOMSimpleNextAction(actionMap); formatted != "" {
+			actions = append(actions, formatted)
+		}
+	}
+	return actions
+}
+
+func formatMOMSimpleNextAction(actionMap map[string]interface{}) string {
+	pic := extractFirstString(actionMap, "pic", "assignee", "owner")
+	action := extractFirstString(actionMap, "action", "task", "text")
+	target := extractFirstString(actionMap, "target", "due_date", "timeline")
+
+	if pic == "" && action == "" && target == "" {
+		return ""
+	}
+
+	var base string
+	switch {
+	case pic != "" && action != "":
+		base = fmt.Sprintf("%s – %s", pic, action)
+	case pic != "":
+		base = pic
+	case action != "":
+		base = action
+	}
+
+	if target == "" {
+		return base
+	}
+	if base == "" {
+		return fmt.Sprintf("Target: %s", target)
+	}
+	if strings.HasSuffix(base, ".") {
+		return fmt.Sprintf("%s Target: %s", base, target)
+	}
+	return fmt.Sprintf("%s. Target: %s", base, target)
+}
+
+func buildMOMSimpleMarkdownExport(rec *models.Recording, summary *models.Summary) string {
+	doc := extractMOMSimpleDoc(rec, summary)
+	var sb strings.Builder
+
+	sb.WriteString(fmt.Sprintf("# %s\n\n", doc.Title))
+	if doc.Date != "" {
+		sb.WriteString(fmt.Sprintf("**Tanggal:** %s\n\n", doc.Date))
+	}
+	if doc.Agenda != "" {
+		sb.WriteString(fmt.Sprintf("**Agenda:** %s\n\n", doc.Agenda))
+	}
+
+	for i, topic := range doc.Topics {
+		renderMOMSimpleTopicMarkdown(&sb, i+1, topic)
+	}
+
+	return strings.TrimSpace(sb.String()) + "\n"
+}
+
+func renderMOMSimpleTopicMarkdown(sb *strings.Builder, index int, topic momSimpleTopic) {
+	sb.WriteString(fmt.Sprintf("## %d. %s\n\n", index, topic.Title))
+	if len(topic.Notes) > 0 {
+		sb.WriteString("### Catatan\n")
+		for _, note := range topic.Notes {
+			sb.WriteString(fmt.Sprintf("- %s\n", note))
+		}
+		sb.WriteString("\n")
+	}
+	if len(topic.NextActions) > 0 {
+		sb.WriteString("### Next Actions\n")
+		for _, act := range topic.NextActions {
+			sb.WriteString(fmt.Sprintf("- %s\n", act))
+		}
+		sb.WriteString("\n")
+	}
+}
+
+func buildMOMSimpleTextExport(rec *models.Recording, summary *models.Summary) string {
+	doc := extractMOMSimpleDoc(rec, summary)
+	var sb strings.Builder
+
+	sb.WriteString(doc.Title + "\n")
+	sb.WriteString(strings.Repeat("=", 72) + "\n\n")
+	if doc.Date != "" {
+		sb.WriteString(fmt.Sprintf("Tanggal: %s\n", doc.Date))
+	}
+	if doc.Agenda != "" {
+		sb.WriteString(fmt.Sprintf("Agenda:  %s\n", doc.Agenda))
+	}
+	if doc.Date != "" || doc.Agenda != "" {
+		sb.WriteString("\n")
+	}
+
+	for i, topic := range doc.Topics {
+		renderMOMSimpleTopicText(&sb, i+1, topic)
+	}
+
+	return strings.TrimSpace(sb.String()) + "\n"
+}
+
+func renderMOMSimpleTopicText(sb *strings.Builder, index int, topic momSimpleTopic) {
+	sb.WriteString(fmt.Sprintf("%d. %s\n", index, topic.Title))
+	if len(topic.Notes) > 0 {
+		sb.WriteString("Catatan:\n")
+		for _, note := range topic.Notes {
+			sb.WriteString(fmt.Sprintf("- %s\n", note))
+		}
+	}
+	if len(topic.NextActions) > 0 {
+		sb.WriteString("Next Actions:\n")
+		for _, act := range topic.NextActions {
+			sb.WriteString(fmt.Sprintf("- %s\n", act))
+		}
+	}
+	sb.WriteString("\n")
+}
+
+func buildMOMSimpleDocxExport(rec *models.Recording, summary *models.Summary) ([]byte, error) {
+	doc := docx.New()
+	mom := extractMOMSimpleDoc(rec, summary)
+
+	doc.AddTitle(mom.Title)
+	if mom.Date != "" {
+		doc.AddParagraph(fmt.Sprintf("Tanggal: %s", mom.Date))
+	}
+	if mom.Agenda != "" {
+		doc.AddParagraph(fmt.Sprintf("Agenda: %s", mom.Agenda))
+	}
+
+	for i, topic := range mom.Topics {
+		renderMOMSimpleTopicDocx(doc, i+1, topic)
+	}
+
+	return doc.Bytes()
+}
+
+func renderMOMSimpleTopicDocx(doc *docx.Document, index int, topic momSimpleTopic) {
+	doc.AddHeading2(fmt.Sprintf("%d. %s", index, topic.Title))
+	if len(topic.Notes) > 0 {
+		doc.AddHeading3("Catatan")
+		for _, note := range topic.Notes {
+			doc.AddBulletItem(note)
+		}
+	}
+	if len(topic.NextActions) > 0 {
+		doc.AddHeading3("Next Actions")
+		for _, act := range topic.NextActions {
+			doc.AddBulletItem(act)
+		}
+	}
+}
+
 
 

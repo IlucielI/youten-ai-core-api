@@ -171,7 +171,19 @@ type userAIUsageAggregate struct {
 	TotalRequests         int64   `gorm:"column:total_requests"`
 }
 
-// GetUserAIUsageStats retrieves aggregated summary, daily trend, service/model breakdown,
+// UserAIUsageDailyModelRow represents daily AI usage metrics grouped by date, service type, and model name.
+type UserAIUsageDailyModelRow struct {
+	Date             string  `gorm:"column:date"`
+	ServiceType      string  `gorm:"column:service_type"`
+	ModelName        string  `gorm:"column:model_name"`
+	PromptTokens     int64   `gorm:"column:prompt_tokens"`
+	CompletionTokens int64   `gorm:"column:completion_tokens"`
+	TotalTokens      int64   `gorm:"column:total_tokens"`
+	AudioSeconds     float64 `gorm:"column:audio_seconds"`
+	Requests         int64   `gorm:"column:requests"`
+}
+
+// GetUserAIUsageStats retrieves aggregated summary, daily per-model rows, service/model breakdown,
 // paginated usage logs, and total count scoped to a user or workspace.
 func (r *Repositories) GetUserAIUsageStats(
 	ctx context.Context,
@@ -179,7 +191,7 @@ func (r *Repositories) GetUserAIUsageStats(
 	f UserAIUsageFilter,
 ) (
 	dtos.UserAIUsageSummaryDTO,
-	[]dtos.UserAIUsageDailyDTO,
+	[]UserAIUsageDailyModelRow,
 	[]dtos.UserAIUsageBreakdownDTO,
 	[]models.AIUsageLog,
 	int64,
@@ -220,25 +232,27 @@ func (r *Repositories) GetUserAIUsageStats(
 		TotalRequests:         agg.TotalRequests,
 	}
 
-	var daily []dtos.UserAIUsageDailyDTO
+	var dailyRows []UserAIUsageDailyModelRow
 	if err := r.db.WithContext(ctx).
 		Model(&models.AIUsageLog{}).
 		Scopes(scopeFilter.scope).
 		Select(
 			"TO_CHAR(DATE(created_at), 'YYYY-MM-DD') AS date",
+			"service_type",
+			"model_name",
 			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens",
 			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens",
 			"COALESCE(SUM(total_tokens), 0) AS total_tokens",
 			"COALESCE(SUM(audio_seconds), 0) AS audio_seconds",
 			"COUNT(*) AS requests",
 		).
-		Group("DATE(created_at)").
-		Order("DATE(created_at) ASC").
-		Scan(&daily).Error; err != nil {
+		Group("DATE(created_at), service_type, model_name").
+		Order("DATE(created_at) ASC, service_type ASC, model_name ASC").
+		Scan(&dailyRows).Error; err != nil {
 		return summary, nil, nil, nil, 0, err
 	}
-	if daily == nil {
-		daily = []dtos.UserAIUsageDailyDTO{}
+	if dailyRows == nil {
+		dailyRows = []UserAIUsageDailyModelRow{}
 	}
 
 	var breakdown []dtos.UserAIUsageBreakdownDTO
@@ -280,5 +294,5 @@ func (r *Repositories) GetUserAIUsageStats(
 		return summary, nil, nil, nil, 0, err
 	}
 
-	return summary, daily, breakdown, logs, total, nil
+	return summary, dailyRows, breakdown, logs, total, nil
 }

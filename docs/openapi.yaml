@@ -2425,7 +2425,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BaseResponse'
+                $ref: '#/components/schemas/UserAIUsageResponseEnvelope'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4276,6 +4276,178 @@ components:
           example: Presigned upload URL generated successfully
         data:
           $ref: '#/components/schemas/FeedbackPresignResponse'
+        timestamp:
+          type: string
+          format: date-time
+
+    UserAIUsageSummary:
+      type: object
+      properties:
+        total_prompt_tokens:
+          type: integer
+          format: int64
+        total_completion_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        total_audio_seconds:
+          type: number
+          format: double
+        total_requests:
+          type: integer
+          format: int64
+        estimated_cost_usd:
+          type: number
+          format: double
+          example: 0.000066
+        estimated_cost_idr:
+          type: number
+          format: double
+          example: 1
+        currency_rate_usd_to_idr:
+          type: number
+          format: double
+          example: 16000
+
+    UserAIUsageDaily:
+      type: object
+      properties:
+        date:
+          type: string
+          example: "2026-12-16"
+        prompt_tokens:
+          type: integer
+          format: int64
+        completion_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        audio_seconds:
+          type: number
+          format: double
+        requests:
+          type: integer
+          format: int64
+        estimated_cost_usd:
+          type: number
+          format: double
+        estimated_cost_idr:
+          type: number
+          format: double
+
+    UserAIUsageBreakdown:
+      type: object
+      properties:
+        service_type:
+          type: string
+          example: llm_summary
+        model_name:
+          type: string
+          example: gpt-4o-mini
+        prompt_tokens:
+          type: integer
+          format: int64
+        completion_tokens:
+          type: integer
+          format: int64
+        total_tokens:
+          type: integer
+          format: int64
+        audio_seconds:
+          type: number
+          format: double
+        requests:
+          type: integer
+          format: int64
+        estimated_cost_usd:
+          type: number
+          format: double
+        estimated_cost_idr:
+          type: number
+          format: double
+
+    UserAIUsageItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspace_id:
+          type: string
+          format: uuid
+          nullable: true
+        recording_id:
+          type: string
+          format: uuid
+          nullable: true
+        recording_title:
+          type: string
+          nullable: true
+        service_type:
+          type: string
+        provider:
+          type: string
+        model_name:
+          type: string
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_tokens:
+          type: integer
+        audio_seconds:
+          type: number
+          format: double
+        latency_ms:
+          type: integer
+        estimated_cost_usd:
+          type: number
+          format: double
+        estimated_cost_idr:
+          type: number
+          format: double
+        created_at:
+          type: string
+          format: date-time
+
+    UserAIUsageResponse:
+      type: object
+      properties:
+        summary:
+          $ref: '#/components/schemas/UserAIUsageSummary'
+        daily_trend:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserAIUsageDaily'
+        breakdown:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserAIUsageBreakdown'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserAIUsageItem'
+        pagination:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    UserAIUsageResponseEnvelope:
+      type: object
+      properties:
+        status:
+          type: string
+          example: success
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: AI usage statistics retrieved successfully
+        data:
+          $ref: '#/components/schemas/UserAIUsageResponse'
         timestamp:
           type: string
           format: date-time

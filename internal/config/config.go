@@ -125,6 +125,7 @@ type Config struct {
 	RAGChunkTokens        int
 	RAGChunkOverlapTokens int
 	RAGTopK               int
+	AIUSDToIDRRate        float64
 
 	// Meeting Voice Bot Configuration
 	MeetingBotEnabled          bool
@@ -264,6 +265,7 @@ func Load() Config {
 		RAGChunkTokens:        getEnvInt("RAG_CHUNK_TOKENS", 300),
 		RAGChunkOverlapTokens: getEnvInt("RAG_CHUNK_OVERLAP_TOKENS", 50),
 		RAGTopK:               getEnvInt("RAG_TOP_K", 5),
+		AIUSDToIDRRate:        getEnvFloat64("AI_USD_TO_IDR_RATE", 16000.0),
 
 		// Meeting Voice Bot settings
 		MeetingBotEnabled:          getEnvBool("MEETING_BOT_ENABLED", false),

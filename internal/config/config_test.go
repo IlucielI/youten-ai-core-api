@@ -115,6 +115,9 @@ func TestConfig_LoadDefaults(t *testing.T) {
 	if cfg.RAGTopK != 5 {
 		t.Errorf("expected RAGTopK 5, got %d", cfg.RAGTopK)
 	}
+	if cfg.AIUSDToIDRRate != 16000 {
+		t.Errorf("expected AIUSDToIDRRate 16000, got %v", cfg.AIUSDToIDRRate)
+	}
 	if cfg.DefaultMaxFileSizeMB != 100 {
 		t.Errorf("expected DefaultMaxFileSizeMB 100, got %d", cfg.DefaultMaxFileSizeMB)
 	}
@@ -143,6 +146,7 @@ func TestConfig_CustomEnv(t *testing.T) {
 	t.Setenv("RAG_CHUNK_TOKENS", "500")
 	t.Setenv("RAG_CHUNK_OVERLAP_TOKENS", "100")
 	t.Setenv("RAG_TOP_K", "10")
+	t.Setenv("AI_USD_TO_IDR_RATE", "16500.5")
 	t.Setenv("DEFAULT_MAX_FILE_SIZE_MB", "500")
 	t.Setenv("DEFAULT_GUEST_MAX_FILE_SIZE_MB", "250")
 	t.Setenv("DEFAULT_MAX_LINK_IMPORT_SIZE_MB", "4096")
@@ -199,6 +203,9 @@ func TestConfig_CustomEnv(t *testing.T) {
 	}
 	if cfg.RAGTopK != 10 {
 		t.Errorf("expected RAGTopK 10, got %d", cfg.RAGTopK)
+	}
+	if cfg.AIUSDToIDRRate != 16500.5 {
+		t.Errorf("expected AIUSDToIDRRate 16500.5, got %v", cfg.AIUSDToIDRRate)
 	}
 	if cfg.DefaultMaxFileSizeMB != 500 {
 		t.Errorf("expected DefaultMaxFileSizeMB 500, got %d", cfg.DefaultMaxFileSizeMB)
@@ -449,6 +456,18 @@ func TestConfig_LLMFallbackModels(t *testing.T) {
 	}
 	if len(cfg.LLMVisionFallbackModels) != 1 || cfg.LLMVisionFallbackModels[0] != "kr/claude-sonnet-4.5" {
 		t.Fatalf("expected LLMVisionFallbackModels [kr/claude-sonnet-4.5], got %v", cfg.LLMVisionFallbackModels)
+	}
+}
+
+func TestConfig_AIUSDToIDRRateFallback(t *testing.T) {
+	for _, raw := range []string{"0", "-15000", "not-a-number"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("AI_USD_TO_IDR_RATE", raw)
+			cfg := config.Load()
+			if cfg.AIUSDToIDRRate != 16000 {
+				t.Errorf("expected fallback AIUSDToIDRRate 16000 for %q, got %v", raw, cfg.AIUSDToIDRRate)
+			}
+		})
 	}
 }
 

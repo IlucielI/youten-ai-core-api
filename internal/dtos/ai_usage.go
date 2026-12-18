@@ -151,6 +151,9 @@ type UserAIUsageSummaryDTO struct {
 	TotalTokens           int64   `json:"total_tokens"`
 	TotalAudioSeconds     float64 `json:"total_audio_seconds"`
 	TotalRequests         int64   `json:"total_requests"`
+	EstimatedCostUSD      float64 `json:"estimated_cost_usd"`
+	EstimatedCostIDR      float64 `json:"estimated_cost_idr"`
+	CurrencyRateUSDToIDR  float64 `json:"currency_rate_usd_to_idr"`
 }
 
 // UserAIUsageDailyDTO represents daily aggregated AI usage metrics.
@@ -161,6 +164,8 @@ type UserAIUsageDailyDTO struct {
 	TotalTokens      int64   `json:"total_tokens"`
 	AudioSeconds     float64 `json:"audio_seconds"`
 	Requests         int64   `json:"requests"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
+	EstimatedCostIDR float64 `json:"estimated_cost_idr"`
 }
 
 // UserAIUsageBreakdownDTO represents AI usage grouped by service type and model name.
@@ -172,6 +177,8 @@ type UserAIUsageBreakdownDTO struct {
 	TotalTokens      int64   `json:"total_tokens"`
 	AudioSeconds     float64 `json:"audio_seconds"`
 	Requests         int64   `json:"requests"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
+	EstimatedCostIDR float64 `json:"estimated_cost_idr"`
 }
 
 // UserAIUsageItemDTO represents a single AI usage log entry for user-facing responses.
@@ -188,6 +195,8 @@ type UserAIUsageItemDTO struct {
 	TotalTokens      int        `json:"total_tokens"`
 	AudioSeconds     float64    `json:"audio_seconds"`
 	LatencyMs        int        `json:"latency_ms"`
+	EstimatedCostUSD float64    `json:"estimated_cost_usd"`
+	EstimatedCostIDR float64    `json:"estimated_cost_idr"`
 	CreatedAt        time.Time  `json:"created_at"`
 }
 

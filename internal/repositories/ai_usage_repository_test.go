@@ -154,11 +154,11 @@ func TestRepositories_GetUserAIUsageStats_UserScoped(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"total_prompt_tokens", "total_completion_tokens", "total_tokens", "total_audio_seconds", "total_requests"}).
 			AddRow(300, 100, 400, 12.5, 2))
 
-	// 3. Daily trend
-	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs".*GROUP BY DATE\(created_at\) ORDER BY DATE\(created_at\) ASC`).
+	// 3. Daily trend (per-model)
+	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs".*GROUP BY DATE\(created_at\), service_type, model_name ORDER BY DATE\(created_at\) ASC, service_type ASC, model_name ASC`).
 		WithArgs(userID, "llm_summary", now, now).
-		WillReturnRows(sqlmock.NewRows([]string{"date", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}).
-			AddRow("2026-12-16", 300, 100, 400, 12.5, 2))
+		WillReturnRows(sqlmock.NewRows([]string{"date", "service_type", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}).
+			AddRow("2026-12-16", "llm_summary", "gpt-4o-mini", 300, 100, 400, 12.5, 2))
 
 	// 4. Breakdown
 	mock.ExpectQuery(`SELECT "service_type","model_name".*FROM "ai_usage_logs".*GROUP BY service_type, model_name`).
@@ -184,6 +184,8 @@ func TestRepositories_GetUserAIUsageStats_UserScoped(t *testing.T) {
 	assert.Equal(t, int64(2), summary.TotalRequests)
 	assert.Len(t, daily, 1)
 	assert.Equal(t, "2026-12-16", daily[0].Date)
+	assert.Equal(t, "llm_summary", daily[0].ServiceType)
+	assert.Equal(t, "gpt-4o-mini", daily[0].ModelName)
 	assert.Len(t, breakdown, 1)
 	assert.Equal(t, "gpt-4o-mini", breakdown[0].ModelName)
 	assert.Len(t, logs, 1)
@@ -216,10 +218,10 @@ func TestRepositories_GetUserAIUsageStats_WorkspaceScoped(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"total_prompt_tokens", "total_completion_tokens", "total_tokens", "total_audio_seconds", "total_requests"}).
 			AddRow(0, 0, 0, 0.0, 0))
 
-	// 3. Daily trend
-	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs" WHERE workspace_id = \$1`).
+	// 3. Daily trend (per-model)
+	mock.ExpectQuery(`SELECT TO_CHAR\(DATE\(created_at\), 'YYYY-MM-DD'\) AS date.*FROM "ai_usage_logs" WHERE workspace_id = \$1.*GROUP BY DATE\(created_at\), service_type, model_name`).
 		WithArgs(wsID).
-		WillReturnRows(sqlmock.NewRows([]string{"date", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}))
+		WillReturnRows(sqlmock.NewRows([]string{"date", "service_type", "model_name", "prompt_tokens", "completion_tokens", "total_tokens", "audio_seconds", "requests"}))
 
 	// 4. Breakdown
 	mock.ExpectQuery(`SELECT "service_type","model_name".*FROM "ai_usage_logs" WHERE workspace_id = \$1`).

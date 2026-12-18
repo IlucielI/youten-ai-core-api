@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -251,10 +253,34 @@ func (s *Service) GetUserAIUsageStats(ctx context.Context, userID uuid.UUID, fil
 		repoFilter.EndDate = et
 	}
 
-	summary, daily, breakdown, logs, total, err := s.repo.GetUserAIUsageStats(ctx, userID, repoFilter)
+	summary, dailyRows, breakdown, logs, total, err := s.repo.GetUserAIUsageStats(ctx, userID, repoFilter)
 	if err != nil {
 		return nil, err
 	}
+
+	usdToIDR := s.resolveAIUSDToIDRRate()
+
+	var totalCostUSD, totalCostIDR float64
+	for i := range breakdown {
+		usd, idr := EstimateAIUsageCost(
+			breakdown[i].ServiceType,
+			breakdown[i].ModelName,
+			breakdown[i].PromptTokens,
+			breakdown[i].CompletionTokens,
+			breakdown[i].TotalTokens,
+			breakdown[i].AudioSeconds,
+			usdToIDR,
+		)
+		breakdown[i].EstimatedCostUSD = usd
+		breakdown[i].EstimatedCostIDR = idr
+		totalCostUSD += usd
+		totalCostIDR += idr
+	}
+	summary.EstimatedCostUSD = math.Round(totalCostUSD*1e6) / 1e6
+	summary.EstimatedCostIDR = math.Round(totalCostIDR)
+	summary.CurrencyRateUSDToIDR = usdToIDR
+
+	daily := rollupDailyAIUsage(dailyRows, usdToIDR)
 
 	items := make([]dtos.UserAIUsageItemDTO, len(logs))
 	for i, l := range logs {
@@ -262,6 +288,15 @@ func (s *Service) GetUserAIUsageStats(ctx context.Context, userID uuid.UUID, fil
 		if l.Recording != nil && l.Recording.Title != "" {
 			recTitle = &l.Recording.Title
 		}
+		itemUSD, itemIDR := EstimateAIUsageCost(
+			l.ServiceType,
+			l.ModelName,
+			int64(l.PromptTokens),
+			int64(l.CompletionTokens),
+			int64(l.TotalTokens),
+			l.AudioSeconds,
+			usdToIDR,
+		)
 		items[i] = dtos.UserAIUsageItemDTO{
 			ID:               l.ID,
 			WorkspaceID:      l.WorkspaceID,
@@ -275,6 +310,8 @@ func (s *Service) GetUserAIUsageStats(ctx context.Context, userID uuid.UUID, fil
 			TotalTokens:      l.TotalTokens,
 			AudioSeconds:     l.AudioSeconds,
 			LatencyMs:        l.LatencyMs,
+			EstimatedCostUSD: itemUSD,
+			EstimatedCostIDR: itemIDR,
 			CreatedAt:        l.CreatedAt,
 		}
 	}
@@ -286,6 +323,60 @@ func (s *Service) GetUserAIUsageStats(ctx context.Context, userID uuid.UUID, fil
 		Items:      items,
 		Pagination: dtos.NewPaginationMeta(filter.Page, filter.Limit, total),
 	}, nil
+}
+
+func (s *Service) resolveAIUSDToIDRRate() float64 {
+	if s.cfg.AIUSDToIDRRate > 0 {
+		return s.cfg.AIUSDToIDRRate
+	}
+	return constants.DefaultAIUSDToIDRRate
+}
+
+func rollupDailyAIUsage(rows []repositories.UserAIUsageDailyModelRow, usdToIDR float64) []dtos.UserAIUsageDailyDTO {
+	if len(rows) == 0 {
+		return []dtos.UserAIUsageDailyDTO{}
+	}
+
+	byDate := make(map[string]*dtos.UserAIUsageDailyDTO)
+	for _, row := range rows {
+		usd, idr := EstimateAIUsageCost(
+			row.ServiceType,
+			row.ModelName,
+			row.PromptTokens,
+			row.CompletionTokens,
+			row.TotalTokens,
+			row.AudioSeconds,
+			usdToIDR,
+		)
+
+		agg, exists := byDate[row.Date]
+		if !exists {
+			agg = &dtos.UserAIUsageDailyDTO{Date: row.Date}
+			byDate[row.Date] = agg
+		}
+		agg.PromptTokens += row.PromptTokens
+		agg.CompletionTokens += row.CompletionTokens
+		agg.TotalTokens += row.TotalTokens
+		agg.AudioSeconds += row.AudioSeconds
+		agg.Requests += row.Requests
+		agg.EstimatedCostUSD += usd
+		agg.EstimatedCostIDR += idr
+	}
+
+	dates := make([]string, 0, len(byDate))
+	for d := range byDate {
+		dates = append(dates, d)
+	}
+	sort.Strings(dates)
+
+	daily := make([]dtos.UserAIUsageDailyDTO, 0, len(dates))
+	for _, d := range dates {
+		agg := byDate[d]
+		agg.EstimatedCostUSD = math.Round(agg.EstimatedCostUSD*1e6) / 1e6
+		agg.EstimatedCostIDR = math.Round(agg.EstimatedCostIDR)
+		daily = append(daily, *agg)
+	}
+	return daily
 }
 
 func parseFlexibleDate(raw string, endOfDay bool) (*time.Time, error) {

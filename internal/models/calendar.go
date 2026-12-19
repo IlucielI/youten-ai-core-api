@@ -43,7 +43,7 @@ type ScheduledCalendarEvent struct {
 	MeetingPlatform     string      `gorm:"type:varchar(50);not null" json:"meeting_platform"`
 	OrganizerEmail      *string     `gorm:"type:varchar(255)" json:"organizer_email,omitempty"`
 	UserResponseStatus  string      `gorm:"type:varchar(50);not null;default:'accepted'" json:"user_response_status"`
-	AutoRecordEnabled   bool        `gorm:"not null;default:true;index:idx_sched_cal_events_dispatch,priority:3" json:"auto_record_enabled"`
+	AutoRecordEnabled   bool        `gorm:"not null;index:idx_sched_cal_events_dispatch,priority:3" json:"auto_record_enabled"`
 	DispatchStatus      string      `gorm:"type:varchar(50);not null;default:'PENDING';index:idx_sched_cal_events_dispatch,priority:2" json:"dispatch_status"`
 	BotSessionID        *uuid.UUID  `gorm:"type:uuid" json:"bot_session_id,omitempty"`
 	BotSession          *BotSession `gorm:"foreignKey:BotSessionID;constraint:OnDelete:SET NULL" json:"bot_session,omitempty"`

@@ -289,20 +289,20 @@ func (s *Service) syncUserCalendarInternal(ctx context.Context, conn *models.Use
 	leadDuration := time.Duration(conn.LeadTimeMinutes) * time.Minute
 
 	for _, item := range syncResult.Events {
-		// Only consider meetings with identifiable video platforms
-		if item.MeetingURL == "" || item.MeetingPlatform == constants.MeetingPlatformNone {
+		// Skip declined events; sync accepted, tentative, and needsAction events (including those without video links)
+		if item.UserResponseStatus == constants.CalendarResponseStatusDeclined {
 			continue
 		}
 
-		// Only schedule if user confirmed/accepted
-		if item.UserResponseStatus != constants.CalendarResponseStatusAccepted {
-			continue
+		meetingPlatform := item.MeetingPlatform
+		if meetingPlatform == "" {
+			meetingPlatform = constants.MeetingPlatformNone
 		}
 
 		scheduledDispatchAt := item.StartTime.Add(-leadDuration)
 
-		// Auto-record is enabled if global setting is true and meeting is in the future
-		autoRecord := conn.IsAutoRecordEnabled && item.EndTime.After(now)
+		// Auto-record is enabled only if global setting is true, meeting is in the future, and a video meeting link exists
+		autoRecord := conn.IsAutoRecordEnabled && item.EndTime.After(now) && item.MeetingURL != "" && meetingPlatform != constants.MeetingPlatformNone
 
 		var descPtr *string
 		if item.Description != "" {
@@ -327,7 +327,7 @@ func (s *Service) syncUserCalendarInternal(ctx context.Context, conn *models.Use
 			EndTime:             item.EndTime,
 			ScheduledDispatchAt: scheduledDispatchAt,
 			MeetingURL:          item.MeetingURL,
-			MeetingPlatform:     item.MeetingPlatform,
+			MeetingPlatform:     meetingPlatform,
 			OrganizerEmail:      orgPtr,
 			UserResponseStatus:  item.UserResponseStatus,
 			AutoRecordEnabled:   autoRecord,
@@ -364,6 +364,11 @@ func (s *Service) ListCalendarEvents(ctx context.Context, userID uuid.UUID, quer
 
 	dtosList := make([]dtos.CalendarEventDTO, 0, len(events))
 	for _, e := range events {
+		var recordingTitle *string
+		if e.Recording != nil && e.Recording.Title != "" {
+			title := e.Recording.Title
+			recordingTitle = &title
+		}
 		dtosList = append(dtosList, dtos.CalendarEventDTO{
 			ID:                  e.ID,
 			GoogleEventID:       e.GoogleEventID,
@@ -380,6 +385,7 @@ func (s *Service) ListCalendarEvents(ctx context.Context, userID uuid.UUID, quer
 			DispatchStatus:      e.DispatchStatus,
 			BotSessionID:        e.BotSessionID,
 			RecordingID:         e.RecordingID,
+			RecordingTitle:      recordingTitle,
 			ErrorMessage:        e.ErrorMessage,
 			CreatedAt:           e.CreatedAt,
 		})
@@ -395,6 +401,57 @@ func (s *Service) ToggleEventAutoRecord(ctx context.Context, eventID uuid.UUID, 
 			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
 		}
 		return fmt.Errorf("failed to toggle event auto record: %w", err)
+	}
+	return nil
+}
+
+// LinkCalendarEventRecording links or unlinks a recording to a user's scheduled calendar event.
+func (s *Service) LinkCalendarEventRecording(ctx context.Context, eventID, userID uuid.UUID, recordingID *uuid.UUID) error {
+	evt, err := s.repo.GetScheduledCalendarEventByID(ctx, eventID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
+		}
+		return fmt.Errorf("failed to lookup calendar event: %w", err)
+	}
+	if evt.UserID != userID {
+		return constants.ErrForbidden
+	}
+
+	if recordingID != nil {
+		if err := s.verifyRecordingAccess(ctx, *recordingID, userID); err != nil {
+			return err
+		}
+	}
+
+	if err := s.repo.LinkCalendarEventRecording(ctx, eventID, userID, recordingID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
+		}
+		return fmt.Errorf("failed to link calendar event recording: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) verifyRecordingAccess(ctx context.Context, recordingID, userID uuid.UUID) error {
+	rec, err := s.repo.FindRecordingByID(ctx, recordingID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "recording not found")
+		}
+		return fmt.Errorf("failed to lookup recording: %w", err)
+	}
+	if rec.UserID != nil && *rec.UserID == userID {
+		return nil
+	}
+	if rec.WorkspaceID == nil {
+		return constants.ErrForbidden
+	}
+	if _, err := s.repo.FindWorkspaceMember(ctx, *rec.WorkspaceID, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return constants.ErrForbidden
+		}
+		return fmt.Errorf("failed to verify workspace membership: %w", err)
 	}
 	return nil
 }

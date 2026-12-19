@@ -836,6 +836,42 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/calendar/events/{id}/recording:
+    patch:
+      tags: [Integrations]
+      summary: Link or Unlink Calendar Event Recording
+      description: Links a recording to a scheduled calendar event or unlinks it when recording_id is null.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkCalendarEventRecordingRequest'
+      responses:
+        '200':
+          description: Updated event recording link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /v1/recordings/search:
     get:
       tags: [Intelligence & Search]
@@ -5363,6 +5399,15 @@ components:
           type: boolean
           example: false
 
+    LinkCalendarEventRecordingRequest:
+      type: object
+      properties:
+        recording_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 550e8400-e29b-41d4-a716-446655440000
+
     CalendarEventItem:
       type: object
       properties:
@@ -5411,6 +5456,9 @@ components:
         recording_id:
           type: string
           format: uuid
+        recording_title:
+          type: string
+          example: Weekly Product Sync
         error_message:
           type: string
         created_at:

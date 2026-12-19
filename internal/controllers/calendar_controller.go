@@ -204,3 +204,46 @@ func (c *Controllers) ToggleEventAutoRecord(ctx *gin.Context) {
 	c.respondEmpty(ctx, "Event auto-record preference updated successfully")
 }
 
+// LinkEventRecording links or unlinks a recording to a scheduled calendar event.
+func (c *Controllers) LinkEventRecording(ctx *gin.Context) {
+	userID, ok := ctxmeta.GetAuthUserID(ctx.Request.Context())
+	if !ok {
+		c.wrapError(ctx, constants.ErrUnauthorized)
+		return
+	}
+
+	eventID, err := uuid.Parse(ctx.Param("id"))
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid event id format"))
+		return
+	}
+
+	var req dtos.LinkCalendarEventRecordingRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid request payload"))
+		return
+	}
+
+	if err := req.Validate(); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
+		return
+	}
+
+	var recordingID *uuid.UUID
+	if req.RecordingID != nil && *req.RecordingID != "" {
+		parsedID, err := uuid.Parse(*req.RecordingID)
+		if err != nil {
+			c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid recording_id format"))
+			return
+		}
+		recordingID = &parsedID
+	}
+
+	if err := c.svc.LinkCalendarEventRecording(ctx.Request.Context(), eventID, userID, recordingID); err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondEmpty(ctx, "Calendar event recording updated successfully")
+}
+

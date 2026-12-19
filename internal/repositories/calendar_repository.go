@@ -23,7 +23,7 @@ type CalendarEventFilter struct {
 
 func (f CalendarEventFilter) scope(db *gorm.DB) *gorm.DB {
 	if f.StartDate != nil {
-		db = db.Where("start_time >= ?", *f.StartDate)
+		db = db.Where("end_time >= ?", *f.StartDate)
 	}
 	if f.EndDate != nil {
 		db = db.Where("start_time <= ?", *f.EndDate)
@@ -141,7 +141,8 @@ func (r *Repositories) ListScheduledCalendarEvents(ctx context.Context, userID u
 		return nil, 0, err
 	}
 
-	err := base.Order("start_time ASC").
+	err := base.Preload("Recording").
+		Order("start_time ASC").
 		Limit(limit).
 		Offset(offset).
 		Find(&events).Error
@@ -157,6 +158,20 @@ func (r *Repositories) ToggleEventAutoRecord(ctx context.Context, eventID uuid.U
 	res := r.db.WithContext(ctx).Model(&models.ScheduledCalendarEvent{}).
 		Where("id = ? AND user_id = ?", eventID, userID).
 		Update("auto_record_enabled", enabled)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// LinkCalendarEventRecording updates the recording_id for a user's scheduled calendar event.
+func (r *Repositories) LinkCalendarEventRecording(ctx context.Context, eventID, userID uuid.UUID, recordingID *uuid.UUID) error {
+	res := r.db.WithContext(ctx).Model(&models.ScheduledCalendarEvent{}).
+		Where("id = ? AND user_id = ?", eventID, userID).
+		Update("recording_id", recordingID)
 	if res.Error != nil {
 		return res.Error
 	}

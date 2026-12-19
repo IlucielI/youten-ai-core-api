@@ -307,3 +307,70 @@ func (r *Repositories) MarkEventSkippedOrFailed(ctx context.Context, eventID uui
 		Updates(updates).Error
 }
 
+type recordingCalendarEventRow struct {
+	models.ScheduledCalendarEvent
+	LinkedRecordingID uuid.UUID `gorm:"column:linked_recording_id"`
+}
+
+// FindCalendarEventsByRecordingIDs retrieves scheduled calendar events linked to the given recording IDs
+// via both the join table (calendar_event_recordings) and the legacy scheduled_calendar_events.recording_id column,
+// deduplicated by event ID per recording.
+func (r *Repositories) FindCalendarEventsByRecordingIDs(
+	ctx context.Context,
+	recordingIDs []uuid.UUID,
+) (map[uuid.UUID][]models.ScheduledCalendarEvent, error) {
+	result := make(map[uuid.UUID][]models.ScheduledCalendarEvent)
+	if len(recordingIDs) == 0 {
+		return result, nil
+	}
+
+	var linkedRows []recordingCalendarEventRow
+	err := r.db.WithContext(ctx).
+		Table("scheduled_calendar_events").
+		Select("scheduled_calendar_events.*, calendar_event_recordings.recording_id AS linked_recording_id").
+		Joins("INNER JOIN calendar_event_recordings ON calendar_event_recordings.calendar_event_id = scheduled_calendar_events.id").
+		Where("calendar_event_recordings.recording_id IN ? AND scheduled_calendar_events.deleted_at IS NULL", recordingIDs).
+		Order("scheduled_calendar_events.start_time ASC").
+		Scan(&linkedRows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	var legacyEvents []models.ScheduledCalendarEvent
+	err = r.db.WithContext(ctx).
+		Where("recording_id IN ?", recordingIDs).
+		Order("start_time ASC").
+		Find(&legacyEvents).Error
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[uuid.UUID]map[uuid.UUID]struct{})
+	for _, row := range linkedRows {
+		appendUniqueCalendarEvent(result, seen, row.LinkedRecordingID, row.ScheduledCalendarEvent)
+	}
+	for _, evt := range legacyEvents {
+		if evt.RecordingID != nil {
+			appendUniqueCalendarEvent(result, seen, *evt.RecordingID, evt)
+		}
+	}
+
+	return result, nil
+}
+
+func appendUniqueCalendarEvent(
+	result map[uuid.UUID][]models.ScheduledCalendarEvent,
+	seen map[uuid.UUID]map[uuid.UUID]struct{},
+	recordingID uuid.UUID,
+	evt models.ScheduledCalendarEvent,
+) {
+	if seen[recordingID] == nil {
+		seen[recordingID] = make(map[uuid.UUID]struct{})
+	}
+	if _, exists := seen[recordingID][evt.ID]; exists {
+		return
+	}
+	seen[recordingID][evt.ID] = struct{}{}
+	result[recordingID] = append(result[recordingID], evt)
+}
+

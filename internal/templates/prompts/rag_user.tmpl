@@ -4,6 +4,12 @@ Meeting Information:
 {{- if .Metadata.DurationFormatted}}
 - Duration: {{.Metadata.DurationFormatted}}
 {{- end}}
+{{- if .Metadata.RecordedDate}}
+- Recorded Date: {{.Metadata.RecordedDate}}
+{{- end}}
+{{- if .Metadata.CalendarEvents}}
+- Linked Calendar Schedule: {{range $idx, $evt := .Metadata.CalendarEvents}}{{if $idx}}; {{end}}{{$evt}}{{end}}
+{{- end}}
 {{- if .Metadata.TemplateCategory}}
 - Meeting Type / Template: {{.Metadata.TemplateCategory}}
 {{- end}}

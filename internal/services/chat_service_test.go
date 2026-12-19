@@ -3,8 +3,10 @@ package services_test
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/google/uuid"
@@ -1050,5 +1052,74 @@ func TestService_InitiateRecordingChatStream_FullTranscript_IncludesVisualKeyfra
 
 	if !strings.Contains(capturedUserPrompt, "Pricing Table") || !strings.Contains(capturedUserPrompt, "$99/mo Enterprise Plan") {
 		t.Errorf("expected visual keyframe context in prompt, got:\n%s", capturedUserPrompt)
+	}
+}
+
+func TestService_InitiateRecordingChatStream_IncludesRecordedDateAndCalendarEvents(t *testing.T) {
+	svc, mock, mockLLM, _ := setupChatTestService(t)
+	recID := uuid.New()
+	ownerID := uuid.New()
+	evtID := uuid.New()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: ownerID})
+
+	// 2026-12-19 07:30 UTC == Saturday, 19 Dec 2026, 14:30 WIB
+	createdAt := time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+	evtStart := createdAt
+	evtEnd := createdAt.Add(time.Hour)
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1 AND "recordings"\."deleted_at" IS NULL.*LIMIT \$2`).
+		WithArgs(recID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "title", "duration_seconds", "created_at"}).
+			AddRow(recID, &ownerID, "Weekly Sync Recording", 1800.0, createdAt))
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "chat_messages"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uuid.New()))
+	mock.ExpectCommit()
+
+	mock.ExpectQuery(`SELECT \* FROM "summaries" WHERE recording_id = \$1 AND is_active = TRUE.*`).
+		WithArgs(recID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT scheduled_calendar_events.*, calendar_event_recordings.recording_id AS linked_recording_id FROM "scheduled_calendar_events" INNER JOIN calendar_event_recordings ON calendar_event_recordings.calendar_event_id = scheduled_calendar_events.id WHERE calendar_event_recordings.recording_id IN ($1) AND scheduled_calendar_events.deleted_at IS NULL ORDER BY scheduled_calendar_events.start_time ASC`)).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "start_time", "end_time", "linked_recording_id"}).
+			AddRow(evtID, "Weekly Sync", evtStart, evtEnd, recID))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE recording_id IN ($1) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY start_time ASC`)).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	mockLLM.GenerateStructuredFunc = func(ctx context.Context, systemPrompt string, userPrompt string, schema map[string]interface{}) (*dtos.StructuredResponse, error) {
+		return &dtos.StructuredResponse{RawJSON: `{"strategy":"vector_top_k"}`}, nil
+	}
+
+	var capturedUserPrompt string
+	mockLLM.StreamChatResponseFunc = func(ctx context.Context, systemPrompt string, messages []dtos.ChatMessageInput, opts dtos.ChatOptions) (<-chan dtos.StreamChunk, error) {
+		for _, m := range messages {
+			if m.Role == "user" {
+				capturedUserPrompt = m.Content
+			}
+		}
+		ch := make(chan dtos.StreamChunk, 1)
+		ch <- dtos.StreamChunk{Content: "The meeting was on Saturday, 19 Dec 2026."}
+		close(ch)
+		return ch, nil
+	}
+
+	res, err := svc.InitiateRecordingChatStream(ctx, recID, "", dtos.RecordingChatRequest{
+		Message: "When was this meeting recorded?",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for range res.StreamChannel {
+	}
+
+	if !strings.Contains(capturedUserPrompt, "- Recorded Date: Saturday, 19 Dec 2026, 14:30 WIB") {
+		t.Errorf("expected WIB Recorded Date in prompt, got:\n%s", capturedUserPrompt)
+	}
+	if !strings.Contains(capturedUserPrompt, "- Linked Calendar Schedule: Weekly Sync (Saturday, 19 Dec 2026, 14:30 - 15:30 WIB)") {
+		t.Errorf("expected Linked Calendar Schedule in prompt, got:\n%s", capturedUserPrompt)
 	}
 }

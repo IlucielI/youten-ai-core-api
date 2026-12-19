@@ -33,6 +33,8 @@ type RAGChunkView struct {
 type RAGMetadataView struct {
 	Title                 string
 	DurationFormatted     string
+	RecordedDate          string
+	CalendarEvents        []string
 	TemplateCategory      string
 	DetectedLanguage      string
 	Speakers              []string
@@ -68,6 +70,7 @@ type WorkspaceMeetingCatalogItem struct {
 	FolderName         string
 	DurationFormatted  string
 	CreatedAtFormatted string
+	CalendarSchedule   string
 	Overview           string
 }
 
@@ -137,6 +140,8 @@ func RenderRAGUserPrompt(query string, chunks []dtos.TranscriptChunkData, meta .
 		metaView = &RAGMetadataView{
 			Title:                 strings.TrimSpace(m.Title),
 			DurationFormatted:     strings.TrimSpace(m.DurationFormatted),
+			RecordedDate:          strings.TrimSpace(m.RecordedDate),
+			CalendarEvents:        m.CalendarEvents,
 			TemplateCategory:      strings.TrimSpace(m.SelectedTemplate),
 			DetectedLanguage:      strings.TrimSpace(m.DetectedLanguage),
 			Speakers:              m.Speakers,

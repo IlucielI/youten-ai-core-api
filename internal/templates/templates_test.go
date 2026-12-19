@@ -63,6 +63,8 @@ func TestTemplates_RenderRAGUserPrompt_WithMetadata(t *testing.T) {
 	meta := &dtos.RecordingContextMetadata{
 		Title:             "Weekly Sprint Planning",
 		DurationFormatted: "45:00",
+		RecordedDate:      "Saturday, 19 Dec 2026, 14:30 WIB",
+		CalendarEvents:    []string{"Weekly Sync (Saturday, 19 Dec 2026, 14:30 - 15:30 WIB)"},
 		SelectedTemplate:  "DAILY_STANDUP",
 		Speakers:          []string{"Alice", "Bob"},
 		SummaryOverview:   "Discussed sprint velocity and backend blockers.",
@@ -89,6 +91,12 @@ func TestTemplates_RenderRAGUserPrompt_WithMetadata(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "Duration: 45:00") {
 		t.Errorf("expected duration in prompt, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "- Recorded Date: Saturday, 19 Dec 2026, 14:30 WIB") {
+		t.Errorf("expected recorded date in prompt, got: %s", prompt)
+	}
+	if !strings.Contains(prompt, "- Linked Calendar Schedule: Weekly Sync (Saturday, 19 Dec 2026, 14:30 - 15:30 WIB)") {
+		t.Errorf("expected calendar schedule in prompt, got: %s", prompt)
 	}
 	if !strings.Contains(prompt, "DAILY_STANDUP") {
 		t.Errorf("expected template in prompt, got: %s", prompt)
@@ -230,7 +238,8 @@ func TestTemplates_WorkspaceRAGPrompts(t *testing.T) {
 			Title:              "Tech Architecture",
 			FolderName:         "Core Team",
 			DurationFormatted:  "15:00",
-			CreatedAtFormatted: "23 Nov 2026",
+			CreatedAtFormatted: "Monday, 23 Nov 2026, 10:00 WIB",
+			CalendarSchedule:   "Architecture Sync (Monday, 23 Nov 2026, 10:00 - 11:00 WIB)",
 			Overview:           "Discussion on pgvector and database indexing.",
 		},
 	}
@@ -246,6 +255,9 @@ func TestTemplates_WorkspaceRAGPrompts(t *testing.T) {
 	}
 	if !strings.Contains(catalogUser, "Overview: Discussion on pgvector and database indexing.") {
 		t.Errorf("expected overview, got: %s", catalogUser)
+	}
+	if !strings.Contains(catalogUser, "Calendar Schedule: Architecture Sync (Monday, 23 Nov 2026, 10:00 - 11:00 WIB)") {
+		t.Errorf("expected calendar schedule, got: %s", catalogUser)
 	}
 }
 

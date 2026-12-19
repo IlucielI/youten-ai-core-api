@@ -442,3 +442,65 @@ func TestService_AskWorkspaceMemory_WithWorkspaceCatalog(t *testing.T) {
 	}
 }
 
+func TestService_AskWorkspaceMemory_WithCalendarScheduleAndWIBDate(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	userID := uuid.New()
+	wsID := uuid.New()
+	recID := uuid.New()
+	evtID := uuid.New()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID})
+	ctx = ctxmeta.WithWorkspaceID(ctx, wsID)
+
+	svc.SetEmbedding(&searchMockEmbedding{
+		embeddings: [][]float32{make([]float32, 1024)},
+	})
+
+	createdAt := time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+	evtStart := createdAt
+	evtEnd := createdAt.Add(time.Hour)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "workspace_members" WHERE (workspace_id = $1 AND user_id = $2) AND "workspace_members"."deleted_at" IS NULL ORDER BY "workspace_members"."id" LIMIT $3`)).
+		WithArgs(wsID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "workspace_id", "user_id", "role"}).
+			AddRow(uuid.New(), wsID, userID, "owner"))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`WITH ranked_chunks AS (`)).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), wsID, sqlmock.AnyArg(), constants.DefaultWorkspaceChatMaxDistance, constants.DefaultWorkspaceChatTopK).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "recording_title", "folder_id", "folder_name", "chunk_index", "content", "start_time", "end_time", "distance"}))
+
+	mock.ExpectQuery(`SELECT r.id AS recording_id, r.title, r.folder_id, f.name AS folder_name, r.created_at, r.duration_seconds`).
+		WithArgs(wsID, constants.DefaultWorkspaceMeetingCatalogLimit).
+		WillReturnRows(sqlmock.NewRows([]string{"recording_id", "title", "folder_id", "folder_name", "created_at", "duration_seconds", "overview"}).
+			AddRow(recID, "Weekly Sync", nil, "", createdAt, 3600.0, "Weekly engineering sync."))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT scheduled_calendar_events.*, calendar_event_recordings.recording_id AS linked_recording_id FROM "scheduled_calendar_events" INNER JOIN calendar_event_recordings ON calendar_event_recordings.calendar_event_id = scheduled_calendar_events.id WHERE calendar_event_recordings.recording_id IN ($1) AND scheduled_calendar_events.deleted_at IS NULL ORDER BY scheduled_calendar_events.start_time ASC`)).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "start_time", "end_time", "linked_recording_id"}).
+			AddRow(evtID, "Weekly Sync", evtStart, evtEnd, recID))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE recording_id IN ($1) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY start_time ASC`)).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	mockLLM := llm.NewMock()
+	mockLLM.GenerateChatResponseFunc = func(ctx context.Context, systemPrompt string, messages []dtos.ChatMessageInput, opts dtos.ChatOptions) (*dtos.ChatResponse, error) {
+		lastMsg := messages[len(messages)-1].Content
+		if !strings.Contains(lastMsg, "Date: Saturday, 19 Dec 2026, 14:30 WIB") {
+			t.Errorf("expected WIB date with weekday in catalog, got:\n%s", lastMsg)
+		}
+		if !strings.Contains(lastMsg, "Calendar Schedule: Weekly Sync (Saturday, 19 Dec 2026, 14:30 - 15:30 WIB)") {
+			t.Errorf("expected Calendar Schedule in catalog, got:\n%s", lastMsg)
+		}
+		return &dtos.ChatResponse{Content: "Weekly Sync was on Saturday, 19 Dec 2026."}, nil
+	}
+	svc.SetLLM(mockLLM)
+
+	res, err := svc.AskWorkspaceMemory(ctx, dtos.WorkspaceAskRequest{Question: "when was the weekly sync?"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Answer != "Weekly Sync was on Saturday, 19 Dec 2026." {
+		t.Errorf("unexpected answer: %s", res.Answer)
+	}
+}
+

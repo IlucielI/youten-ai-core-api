@@ -601,6 +601,12 @@ routes:
     handler: ToggleEventAutoRecord
     auth: true
 
+  # Link or unlink a recording to an individual scheduled calendar event.
+  - method: PATCH
+    path: /v1/calendar/events/:id/recording
+    handler: LinkEventRecording
+    auth: true
+
   # Retrieve AI token and duration usage statistics for the authenticated user or workspace.
   - method: GET
     path: /v1/usage/ai

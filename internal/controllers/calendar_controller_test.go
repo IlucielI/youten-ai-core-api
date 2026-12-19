@@ -133,3 +133,102 @@ func TestController_ToggleEventAutoRecord_NotFound(t *testing.T) {
 		t.Fatalf("expected 404 Not Found, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestController_LinkEventRecording_Success(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	eventID := uuid.New()
+	userID := uuid.New()
+	recordingID := uuid.New()
+	recIDStr := recordingID.String()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "id", Value: eventID.String()}}
+
+	bodyBytes, _ := json.Marshal(dtos.LinkCalendarEventRecordingRequest{RecordingID: &recIDStr})
+	req := httptest.NewRequest(http.MethodPatch, "/v1/calendar/events/"+eventID.String()+"/recording", bytes.NewReader(bodyBytes))
+	req = req.WithContext(ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID}))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE id = $1 AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(eventID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id"}).AddRow(eventID, userID))
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "recordings" WHERE id = $1 AND "recordings"."deleted_at" IS NULL`)).
+		WithArgs(recordingID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id"}).AddRow(recordingID, userID))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(&recordingID, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	ctrls.LinkEventRecording(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestController_LinkEventRecording_UnlinkNull(t *testing.T) {
+	ctrls, mock, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	eventID := uuid.New()
+	userID := uuid.New()
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "id", Value: eventID.String()}}
+
+	bodyBytes := []byte(`{"recording_id": null}`)
+	req := httptest.NewRequest(http.MethodPatch, "/v1/calendar/events/"+eventID.String()+"/recording", bytes.NewReader(bodyBytes))
+	req = req.WithContext(ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID}))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE id = $1 AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(eventID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id"}).AddRow(eventID, userID))
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(nil, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	ctrls.LinkEventRecording(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestController_LinkEventRecording_InvalidRecordingID(t *testing.T) {
+	ctrls, _, _, cleanup := setupRecordingTestControllers(t)
+	defer cleanup()
+
+	eventID := uuid.New()
+	userID := uuid.New()
+	badID := "not-a-uuid"
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "id", Value: eventID.String()}}
+
+	bodyBytes, _ := json.Marshal(dtos.LinkCalendarEventRecordingRequest{RecordingID: &badID})
+	req := httptest.NewRequest(http.MethodPatch, "/v1/calendar/events/"+eventID.String()+"/recording", bytes.NewReader(bodyBytes))
+	req = req.WithContext(ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID}))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+
+	ctrls.LinkEventRecording(c)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request, got %d: %s", w.Code, w.Body.String())
+	}
+}

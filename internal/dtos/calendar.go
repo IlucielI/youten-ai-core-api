@@ -3,6 +3,8 @@ package dtos
 import (
 	"time"
 
+	validation "github.com/go-ozzo/ozzo-validation/v4"
+	"github.com/go-ozzo/ozzo-validation/v4/is"
 	"github.com/google/uuid"
 )
 
@@ -39,6 +41,18 @@ type ToggleEventAutoRecordRequest struct {
 	AutoRecordEnabled bool `json:"auto_record_enabled"`
 }
 
+// LinkCalendarEventRecordingRequest links or unlinks a recording to a scheduled calendar event.
+type LinkCalendarEventRecordingRequest struct {
+	RecordingID *string `json:"recording_id"`
+}
+
+// Validate validates the LinkCalendarEventRecordingRequest payload.
+func (r LinkCalendarEventRecordingRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.RecordingID, validation.When(r.RecordingID != nil && *r.RecordingID != "", is.UUID)),
+	)
+}
+
 // CalendarEventDTO represents a scheduled calendar event response for UI presentation.
 type CalendarEventDTO struct {
 	ID                  uuid.UUID  `json:"id"`
@@ -56,6 +70,7 @@ type CalendarEventDTO struct {
 	DispatchStatus      string     `json:"dispatch_status"`
 	BotSessionID        *uuid.UUID `json:"bot_session_id,omitempty"`
 	RecordingID         *uuid.UUID `json:"recording_id,omitempty"`
+	RecordingTitle      *string    `json:"recording_title,omitempty"`
 	ErrorMessage        *string    `json:"error_message,omitempty"`
 	CreatedAt           time.Time  `json:"created_at"`
 }

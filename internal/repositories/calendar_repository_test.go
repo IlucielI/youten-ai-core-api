@@ -211,3 +211,94 @@ func TestRepositories_UpsertScheduledCalendarEvents(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestRepositories_LinkCalendarEventRecording(t *testing.T) {
+	repo, mock, cleanup := setupMockCalendarDB(t)
+	defer cleanup()
+
+	eventID := uuid.New()
+	userID := uuid.New()
+	recordingID := uuid.New()
+
+	// Link recording
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(&recordingID, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := repo.LinkCalendarEventRecording(context.Background(), eventID, userID, &recordingID); err != nil {
+		t.Fatalf("unexpected error linking recording: %v", err)
+	}
+
+	// Unlink recording (nil)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(nil, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := repo.LinkCalendarEventRecording(context.Background(), eventID, userID, nil); err != nil {
+		t.Fatalf("unexpected error unlinking recording: %v", err)
+	}
+
+	// Not found (0 rows affected)
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(&recordingID, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	if err := repo.LinkCalendarEventRecording(context.Background(), eventID, userID, &recordingID); err != gorm.ErrRecordNotFound {
+		t.Fatalf("expected gorm.ErrRecordNotFound, got %v", err)
+	}
+}
+
+func TestRepositories_ListScheduledCalendarEvents_OverlapAndPreload(t *testing.T) {
+	repo, mock, cleanup := setupMockCalendarDB(t)
+	defer cleanup()
+
+	userID := uuid.New()
+	eventID := uuid.New()
+	recordingID := uuid.New()
+	startDate := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	endDate := time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
+	now := time.Now().UTC()
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM "scheduled_calendar_events" WHERE user_id = $1 AND end_time >= $2 AND start_time <= $3 AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(userID, startDate, endDate).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	eventRows := sqlmock.NewRows([]string{
+		"id", "user_id", "google_event_id", "title", "start_time", "end_time", "scheduled_dispatch_at",
+		"meeting_url", "meeting_platform", "user_response_status", "auto_record_enabled", "dispatch_status",
+		"recording_id", "created_at", "updated_at",
+	}).AddRow(
+		eventID, userID, "g-evt-1", "Weekly Sync", startDate.Add(-time.Hour), startDate.Add(time.Hour), startDate.Add(-62*time.Minute),
+		"", constants.MeetingPlatformNone, constants.CalendarResponseStatusAccepted, false, constants.CalendarDispatchStatusPending,
+		recordingID, now, now,
+	)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE user_id = $1 AND end_time >= $2 AND start_time <= $3 AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY start_time ASC LIMIT $4`)).
+		WithArgs(userID, startDate, endDate, 20).
+		WillReturnRows(eventRows)
+
+	recRows := sqlmock.NewRows([]string{"id", "title"}).AddRow(recordingID, "Linked Recording Title")
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "recordings" WHERE "recordings"."id" = $1 AND "recordings"."deleted_at" IS NULL`)).
+		WithArgs(recordingID).
+		WillReturnRows(recRows)
+
+	events, total, err := repo.ListScheduledCalendarEvents(context.Background(), userID, CalendarEventFilter{
+		StartDate: &startDate,
+		EndDate:   &endDate,
+	}, 20, 0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if total != 1 || len(events) != 1 {
+		t.Fatalf("expected 1 event, got total=%d len=%d", total, len(events))
+	}
+	if events[0].Recording == nil || events[0].Recording.Title != "Linked Recording Title" {
+		t.Errorf("expected preloaded Recording with title 'Linked Recording Title', got %+v", events[0].Recording)
+	}
+}

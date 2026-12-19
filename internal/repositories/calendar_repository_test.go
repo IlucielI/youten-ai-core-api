@@ -225,6 +225,8 @@ func TestRepositories_LinkCalendarEventRecording(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
 		WithArgs(&recordingID, sqlmock.AnyArg(), eventID, userID).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "calendar_event_recordings"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(uuid.New(), time.Now().UTC()))
 	mock.ExpectCommit()
 
 	if err := repo.LinkCalendarEventRecording(context.Background(), eventID, userID, &recordingID); err != nil {
@@ -235,6 +237,9 @@ func TestRepositories_LinkCalendarEventRecording(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
 		WithArgs(nil, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM "calendar_event_recordings" WHERE calendar_event_id = $1`)).
+		WithArgs(eventID).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
@@ -247,10 +252,100 @@ func TestRepositories_LinkCalendarEventRecording(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
 		WithArgs(&recordingID, sqlmock.AnyArg(), eventID, userID).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectCommit()
+	mock.ExpectRollback()
 
 	if err := repo.LinkCalendarEventRecording(context.Background(), eventID, userID, &recordingID); err != gorm.ErrRecordNotFound {
 		t.Fatalf("expected gorm.ErrRecordNotFound, got %v", err)
+	}
+}
+
+func TestRepositories_AddCalendarEventRecording(t *testing.T) {
+	repo, mock, cleanup := setupMockCalendarDB(t)
+	defer cleanup()
+
+	eventID := uuid.New()
+	userID := uuid.New()
+	recordingID1 := uuid.New()
+	recordingID2 := uuid.New()
+	now := time.Now().UTC()
+
+	// 1. Event has nil recording_id -> inserts link AND sets recording_id
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE (id = $1 AND user_id = $2) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY "scheduled_calendar_events"."id" LIMIT $3`)).
+		WithArgs(eventID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "recording_id"}).AddRow(eventID, userID, nil))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "calendar_event_recordings"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(uuid.New(), now))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(recordingID1, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := repo.AddCalendarEventRecording(context.Background(), eventID, userID, recordingID1); err != nil {
+		t.Fatalf("unexpected error adding first recording: %v", err)
+	}
+
+	// 2. Event already has recording_id -> inserts link only, does NOT overwrite recording_id
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE (id = $1 AND user_id = $2) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY "scheduled_calendar_events"."id" LIMIT $3`)).
+		WithArgs(eventID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "recording_id"}).AddRow(eventID, userID, recordingID1))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "calendar_event_recordings"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(uuid.New(), now))
+	mock.ExpectCommit()
+
+	if err := repo.AddCalendarEventRecording(context.Background(), eventID, userID, recordingID2); err != nil {
+		t.Fatalf("unexpected error adding second recording: %v", err)
+	}
+}
+
+func TestRepositories_RemoveCalendarEventRecording(t *testing.T) {
+	repo, mock, cleanup := setupMockCalendarDB(t)
+	defer cleanup()
+
+	eventID := uuid.New()
+	userID := uuid.New()
+	recordingID1 := uuid.New()
+	recordingID2 := uuid.New()
+
+	// 1. Remove primary recording -> promotes remaining recordingID2
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE (id = $1 AND user_id = $2) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY "scheduled_calendar_events"."id" LIMIT $3`)).
+		WithArgs(eventID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "recording_id"}).AddRow(eventID, userID, recordingID1))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM "calendar_event_recordings" WHERE calendar_event_id = $1 AND recording_id = $2`)).
+		WithArgs(eventID, recordingID1).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "calendar_event_recordings" WHERE calendar_event_id = $1 ORDER BY created_at ASC,"calendar_event_recordings"."id" LIMIT $2`)).
+		WithArgs(eventID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "calendar_event_id", "recording_id"}).AddRow(uuid.New(), eventID, recordingID2))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(&recordingID2, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := repo.RemoveCalendarEventRecording(context.Background(), eventID, userID, recordingID1); err != nil {
+		t.Fatalf("unexpected error removing primary recording: %v", err)
+	}
+
+	// 2. Remove last recording -> sets recording_id = NULL
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE (id = $1 AND user_id = $2) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY "scheduled_calendar_events"."id" LIMIT $3`)).
+		WithArgs(eventID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "recording_id"}).AddRow(eventID, userID, recordingID2))
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM "calendar_event_recordings" WHERE calendar_event_id = $1 AND recording_id = $2`)).
+		WithArgs(eventID, recordingID2).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "calendar_event_recordings" WHERE calendar_event_id = $1 ORDER BY created_at ASC,"calendar_event_recordings"."id" LIMIT $2`)).
+		WithArgs(eventID, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE "scheduled_calendar_events" SET "recording_id"=$1,"updated_at"=$2 WHERE (id = $3 AND user_id = $4) AND "scheduled_calendar_events"."deleted_at" IS NULL`)).
+		WithArgs(nil, sqlmock.AnyArg(), eventID, userID).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	if err := repo.RemoveCalendarEventRecording(context.Background(), eventID, userID, recordingID2); err != nil {
+		t.Fatalf("unexpected error removing last recording: %v", err)
 	}
 }
 
@@ -283,6 +378,16 @@ func TestRepositories_ListScheduledCalendarEvents_OverlapAndPreload(t *testing.T
 		WithArgs(userID, startDate, endDate, 20).
 		WillReturnRows(eventRows)
 
+	linkRows := sqlmock.NewRows([]string{"id", "calendar_event_id", "recording_id", "created_at"}).
+		AddRow(uuid.New(), eventID, recordingID, now)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "calendar_event_recordings" WHERE "calendar_event_recordings"."calendar_event_id" = $1`)).
+		WithArgs(eventID).
+		WillReturnRows(linkRows)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "recordings" WHERE "recordings"."id" = $1 AND "recordings"."deleted_at" IS NULL`)).
+		WithArgs(recordingID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title"}).AddRow(recordingID, "Linked Recording Title"))
+
 	recRows := sqlmock.NewRows([]string{"id", "title"}).AddRow(recordingID, "Linked Recording Title")
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "recordings" WHERE "recordings"."id" = $1 AND "recordings"."deleted_at" IS NULL`)).
 		WithArgs(recordingID).
@@ -300,5 +405,8 @@ func TestRepositories_ListScheduledCalendarEvents_OverlapAndPreload(t *testing.T
 	}
 	if events[0].Recording == nil || events[0].Recording.Title != "Linked Recording Title" {
 		t.Errorf("expected preloaded Recording with title 'Linked Recording Title', got %+v", events[0].Recording)
+	}
+	if len(events[0].LinkedRecordings) != 1 || events[0].LinkedRecordings[0].Recording == nil {
+		t.Errorf("expected 1 preloaded LinkedRecording, got %+v", events[0].LinkedRecordings)
 	}
 }

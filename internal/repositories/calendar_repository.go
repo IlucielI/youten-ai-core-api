@@ -142,6 +142,7 @@ func (r *Repositories) ListScheduledCalendarEvents(ctx context.Context, userID u
 	}
 
 	err := base.Preload("Recording").
+		Preload("LinkedRecordings.Recording").
 		Order("start_time ASC").
 		Limit(limit).
 		Offset(offset).
@@ -167,18 +168,92 @@ func (r *Repositories) ToggleEventAutoRecord(ctx context.Context, eventID uuid.U
 	return nil
 }
 
-// LinkCalendarEventRecording updates the recording_id for a user's scheduled calendar event.
+// LinkCalendarEventRecording updates the recording_id for a user's scheduled calendar event
+// and keeps calendar_event_recordings synchronized for backward compatibility.
 func (r *Repositories) LinkCalendarEventRecording(ctx context.Context, eventID, userID uuid.UUID, recordingID *uuid.UUID) error {
-	res := r.db.WithContext(ctx).Model(&models.ScheduledCalendarEvent{}).
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&models.ScheduledCalendarEvent{}).
+			Where("id = ? AND user_id = ?", eventID, userID).
+			Update("recording_id", recordingID)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		if recordingID == nil {
+			return tx.Where("calendar_event_id = ?", eventID).
+				Delete(&models.CalendarEventRecording{}).Error
+		}
+		return upsertCalendarEventRecordingLink(tx, eventID, *recordingID)
+	})
+}
+
+// AddCalendarEventRecording links a recording to a scheduled calendar event idempotently
+// and populates scheduled_calendar_events.recording_id if currently nil.
+func (r *Repositories) AddCalendarEventRecording(ctx context.Context, eventID, userID, recordingID uuid.UUID) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var evt models.ScheduledCalendarEvent
+		if err := tx.Where("id = ? AND user_id = ?", eventID, userID).First(&evt).Error; err != nil {
+			return err
+		}
+		if err := upsertCalendarEventRecordingLink(tx, eventID, recordingID); err != nil {
+			return err
+		}
+		if evt.RecordingID != nil {
+			return nil
+		}
+		return tx.Model(&models.ScheduledCalendarEvent{}).
+			Where("id = ? AND user_id = ?", eventID, userID).
+			Update("recording_id", recordingID).Error
+	})
+}
+
+// RemoveCalendarEventRecording unlinks a recording from a scheduled calendar event
+// and updates scheduled_calendar_events.recording_id to the next remaining recording or NULL.
+func (r *Repositories) RemoveCalendarEventRecording(ctx context.Context, eventID, userID, recordingID uuid.UUID) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var evt models.ScheduledCalendarEvent
+		if err := tx.Where("id = ? AND user_id = ?", eventID, userID).First(&evt).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("calendar_event_id = ? AND recording_id = ?", eventID, recordingID).
+			Delete(&models.CalendarEventRecording{}).Error; err != nil {
+			return err
+		}
+		if evt.RecordingID == nil || *evt.RecordingID != recordingID {
+			return nil
+		}
+		return syncPrimaryCalendarEventRecording(tx, eventID, userID)
+	})
+}
+
+func upsertCalendarEventRecordingLink(tx *gorm.DB, eventID, recordingID uuid.UUID) error {
+	link := models.CalendarEventRecording{
+		ID:              uuid.New(),
+		CalendarEventID: eventID,
+		RecordingID:     recordingID,
+		CreatedAt:       time.Now().UTC(),
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "calendar_event_id"}, {Name: "recording_id"}},
+		DoNothing: true,
+	}).Create(&link).Error
+}
+
+func syncPrimaryCalendarEventRecording(tx *gorm.DB, eventID, userID uuid.UUID) error {
+	var nextRec models.CalendarEventRecording
+	err := tx.Where("calendar_event_id = ?", eventID).Order("created_at ASC").First(&nextRec).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var nextID *uuid.UUID
+	if err == nil {
+		nextID = &nextRec.RecordingID
+	}
+	return tx.Model(&models.ScheduledCalendarEvent{}).
 		Where("id = ? AND user_id = ?", eventID, userID).
-		Update("recording_id", recordingID)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+		Update("recording_id", nextID).Error
 }
 
 // GetPendingDispatches retrieves events due for bot dispatch across all users.

@@ -47,13 +47,29 @@ type ScheduledCalendarEvent struct {
 	DispatchStatus      string      `gorm:"type:varchar(50);not null;default:'PENDING';index:idx_sched_cal_events_dispatch,priority:2" json:"dispatch_status"`
 	BotSessionID        *uuid.UUID  `gorm:"type:uuid" json:"bot_session_id,omitempty"`
 	BotSession          *BotSession `gorm:"foreignKey:BotSessionID;constraint:OnDelete:SET NULL" json:"bot_session,omitempty"`
-	RecordingID         *uuid.UUID  `gorm:"type:uuid" json:"recording_id,omitempty"`
-	Recording           *Recording  `gorm:"foreignKey:RecordingID;constraint:OnDelete:SET NULL" json:"recording,omitempty"`
-	ErrorMessage        *string     `gorm:"type:text" json:"error_message,omitempty"`
+	RecordingID         *uuid.UUID               `gorm:"type:uuid" json:"recording_id,omitempty"`
+	Recording           *Recording               `gorm:"foreignKey:RecordingID;constraint:OnDelete:SET NULL" json:"recording,omitempty"`
+	LinkedRecordings    []CalendarEventRecording `gorm:"foreignKey:CalendarEventID" json:"linked_recordings,omitempty"`
+	ErrorMessage        *string                  `gorm:"type:text" json:"error_message,omitempty"`
 }
 
 // TableName returns the table name for ScheduledCalendarEvent.
 func (ScheduledCalendarEvent) TableName() string {
 	return "scheduled_calendar_events"
+}
+
+// CalendarEventRecording links a scheduled calendar event to one or more recordings.
+type CalendarEventRecording struct {
+	ID              uuid.UUID               `gorm:"type:uuid;default:uuid_generate_v4();primaryKey" json:"id"`
+	CalendarEventID uuid.UUID               `gorm:"type:uuid;not null;uniqueIndex:uidx_calendar_event_recording,priority:1" json:"calendar_event_id"`
+	CalendarEvent   *ScheduledCalendarEvent `gorm:"foreignKey:CalendarEventID;constraint:OnDelete:CASCADE" json:"calendar_event,omitempty"`
+	RecordingID     uuid.UUID               `gorm:"type:uuid;not null;uniqueIndex:uidx_calendar_event_recording,priority:2;index:idx_cal_evt_rec_recording_id" json:"recording_id"`
+	Recording       *Recording              `gorm:"foreignKey:RecordingID;constraint:OnDelete:CASCADE" json:"recording,omitempty"`
+	CreatedAt       time.Time               `gorm:"not null;default:now()" json:"created_at"`
+}
+
+// TableName returns the table name for CalendarEventRecording.
+func (CalendarEventRecording) TableName() string {
+	return "calendar_event_recordings"
 }
 

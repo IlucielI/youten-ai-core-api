@@ -247,3 +247,70 @@ func (c *Controllers) LinkEventRecording(ctx *gin.Context) {
 	c.respondEmpty(ctx, "Calendar event recording updated successfully")
 }
 
+// AddEventRecording adds a recording to a scheduled calendar event.
+func (c *Controllers) AddEventRecording(ctx *gin.Context) {
+	userID, ok := ctxmeta.GetAuthUserID(ctx.Request.Context())
+	if !ok {
+		c.wrapError(ctx, constants.ErrUnauthorized)
+		return
+	}
+
+	eventID, err := uuid.Parse(ctx.Param("id"))
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid event id format"))
+		return
+	}
+
+	var req dtos.AddCalendarEventRecordingRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid request payload"))
+		return
+	}
+
+	if err := req.Validate(); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
+		return
+	}
+
+	recordingID, err := uuid.Parse(req.RecordingID)
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid recording_id format"))
+		return
+	}
+
+	if err := c.svc.AddCalendarEventRecording(ctx.Request.Context(), eventID, userID, recordingID); err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondEmpty(ctx, "Recording added to calendar event successfully")
+}
+
+// RemoveEventRecording removes a recording from a scheduled calendar event.
+func (c *Controllers) RemoveEventRecording(ctx *gin.Context) {
+	userID, ok := ctxmeta.GetAuthUserID(ctx.Request.Context())
+	if !ok {
+		c.wrapError(ctx, constants.ErrUnauthorized)
+		return
+	}
+
+	eventID, err := uuid.Parse(ctx.Param("id"))
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid event id format"))
+		return
+	}
+
+	recordingID, err := uuid.Parse(ctx.Param("recordingId"))
+	if err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid recording id format"))
+		return
+	}
+
+	if err := c.svc.RemoveCalendarEventRecording(ctx.Request.Context(), eventID, userID, recordingID); err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondEmpty(ctx, "Recording removed from calendar event successfully")
+}
+

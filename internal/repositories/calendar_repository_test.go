@@ -202,7 +202,7 @@ func TestRepositories_UpsertScheduledCalendarEvents(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "scheduled_calendar_events"`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO "scheduled_calendar_events"`) + `.*` + regexp.QuoteMeta(`ON CONFLICT ("user_id","google_event_id") WHERE deleted_at IS NULL DO UPDATE`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(uuid.New()))
 	mock.ExpectCommit()
 

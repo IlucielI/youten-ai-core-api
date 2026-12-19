@@ -8,8 +8,9 @@ const (
 	AuditEntityUserRole     = "user.role"
 	AuditEntityTemplate     = "template"
 	AuditEntityRecording    = "recording"
-	AuditEntitySystemConfig = "system.config"
-	AuditEntityReport       = "report"
+	AuditEntitySystemConfig  = "system.config"
+	AuditEntityReport        = "report"
+	AuditEntityLegalDocument = "legal_document"
 )
 
 // Administrative Audit Actions (consistent lowercase dot notation matching role.create)
@@ -28,6 +29,7 @@ const (
 	AuditActionTemplateCreate     = "template.create"
 	AuditActionTemplateUpdate     = "template.update"
 	AuditActionPipelineDLQRetry   = "pipeline.dlq.retry"
-	AuditActionConfigUpdateFlags  = "config.flags.update"
-	AuditActionReportResolve      = "report.resolve"
+	AuditActionConfigUpdateFlags   = "config.flags.update"
+	AuditActionReportResolve       = "report.resolve"
+	AuditActionLegalDocumentUpdate = "legal_document.update"
 )

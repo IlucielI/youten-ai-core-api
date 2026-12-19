@@ -712,6 +712,7 @@ func TestRouter_OpenAPISpecCompleteness(t *testing.T) {
 		openApiPath = strings.ReplaceAll(openApiPath, ":folderId", "{folderId}")
 		openApiPath = strings.ReplaceAll(openApiPath, ":inviteId", "{inviteId}")
 		openApiPath = strings.ReplaceAll(openApiPath, ":sessionId", "{sessionId}")
+		openApiPath = strings.ReplaceAll(openApiPath, ":recordingId", "{recordingId}")
 		openApiPath = strings.ReplaceAll(openApiPath, ":type", "{type}")
 
 		methods, exists := spec.Paths[openApiPath]
@@ -741,6 +742,7 @@ func TestRouter_OpenAPISpecCompleteness(t *testing.T) {
 		openApiPath = strings.ReplaceAll(openApiPath, ":folderId", "{folderId}")
 		openApiPath = strings.ReplaceAll(openApiPath, ":inviteId", "{inviteId}")
 		openApiPath = strings.ReplaceAll(openApiPath, ":sessionId", "{sessionId}")
+		openApiPath = strings.ReplaceAll(openApiPath, ":recordingId", "{recordingId}")
 		openApiPath = strings.ReplaceAll(openApiPath, ":type", "{type}")
 
 		if registeredRoutes[openApiPath] == nil {

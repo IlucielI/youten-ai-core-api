@@ -53,26 +53,48 @@ func (r LinkCalendarEventRecordingRequest) Validate() error {
 	)
 }
 
+// AddCalendarEventRecordingRequest links a recording to a scheduled calendar event.
+type AddCalendarEventRecordingRequest struct {
+	RecordingID string `json:"recording_id"`
+}
+
+// Validate validates the AddCalendarEventRecordingRequest payload.
+func (r AddCalendarEventRecordingRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.RecordingID, validation.Required, is.UUID),
+	)
+}
+
+// CalendarEventRecordingDTO represents a recording linked to a calendar event.
+type CalendarEventRecordingDTO struct {
+	ID              uuid.UUID `json:"id"`
+	Title           string    `json:"title"`
+	Status          string    `json:"status"`
+	DurationSeconds float64   `json:"duration_seconds"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
 // CalendarEventDTO represents a scheduled calendar event response for UI presentation.
 type CalendarEventDTO struct {
-	ID                  uuid.UUID  `json:"id"`
-	GoogleEventID       string     `json:"google_event_id"`
-	Title               string     `json:"title"`
-	Description         *string    `json:"description,omitempty"`
-	StartTime           time.Time  `json:"start_time"`
-	EndTime             time.Time  `json:"end_time"`
-	ScheduledDispatchAt time.Time  `json:"scheduled_dispatch_at"`
-	MeetingURL          string     `json:"meeting_url"`
-	MeetingPlatform     string     `json:"meeting_platform"`
-	OrganizerEmail      *string    `json:"organizer_email,omitempty"`
-	UserResponseStatus  string     `json:"user_response_status"`
-	AutoRecordEnabled   bool       `json:"auto_record_enabled"`
-	DispatchStatus      string     `json:"dispatch_status"`
-	BotSessionID        *uuid.UUID `json:"bot_session_id,omitempty"`
-	RecordingID         *uuid.UUID `json:"recording_id,omitempty"`
-	RecordingTitle      *string    `json:"recording_title,omitempty"`
-	ErrorMessage        *string    `json:"error_message,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
+	ID                  uuid.UUID                   `json:"id"`
+	GoogleEventID       string                      `json:"google_event_id"`
+	Title               string                      `json:"title"`
+	Description         *string                     `json:"description,omitempty"`
+	StartTime           time.Time                   `json:"start_time"`
+	EndTime             time.Time                   `json:"end_time"`
+	ScheduledDispatchAt time.Time                   `json:"scheduled_dispatch_at"`
+	MeetingURL          string                      `json:"meeting_url"`
+	MeetingPlatform     string                      `json:"meeting_platform"`
+	OrganizerEmail      *string                     `json:"organizer_email,omitempty"`
+	UserResponseStatus  string                      `json:"user_response_status"`
+	AutoRecordEnabled   bool                        `json:"auto_record_enabled"`
+	DispatchStatus      string                      `json:"dispatch_status"`
+	BotSessionID        *uuid.UUID                  `json:"bot_session_id,omitempty"`
+	RecordingID         *uuid.UUID                  `json:"recording_id,omitempty"`
+	RecordingTitle      *string                     `json:"recording_title,omitempty"`
+	Recordings          []CalendarEventRecordingDTO `json:"recordings"`
+	ErrorMessage        *string                     `json:"error_message,omitempty"`
+	CreatedAt           time.Time                   `json:"created_at"`
 }
 
 // ListCalendarEventsQuery carries filtering and pagination parameters for calendar events.

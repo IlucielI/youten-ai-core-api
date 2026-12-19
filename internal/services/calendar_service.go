@@ -364,11 +364,7 @@ func (s *Service) ListCalendarEvents(ctx context.Context, userID uuid.UUID, quer
 
 	dtosList := make([]dtos.CalendarEventDTO, 0, len(events))
 	for _, e := range events {
-		var recordingTitle *string
-		if e.Recording != nil && e.Recording.Title != "" {
-			title := e.Recording.Title
-			recordingTitle = &title
-		}
+		recordings, primaryRecID, primaryRecTitle := mapCalendarEventRecordings(e)
 		dtosList = append(dtosList, dtos.CalendarEventDTO{
 			ID:                  e.ID,
 			GoogleEventID:       e.GoogleEventID,
@@ -384,14 +380,59 @@ func (s *Service) ListCalendarEvents(ctx context.Context, userID uuid.UUID, quer
 			AutoRecordEnabled:   e.AutoRecordEnabled,
 			DispatchStatus:      e.DispatchStatus,
 			BotSessionID:        e.BotSessionID,
-			RecordingID:         e.RecordingID,
-			RecordingTitle:      recordingTitle,
+			RecordingID:         primaryRecID,
+			RecordingTitle:      primaryRecTitle,
+			Recordings:          recordings,
 			ErrorMessage:        e.ErrorMessage,
 			CreatedAt:           e.CreatedAt,
 		})
 	}
 
 	return dtosList, total, nil
+}
+
+func mapCalendarEventRecordings(e models.ScheduledCalendarEvent) ([]dtos.CalendarEventRecordingDTO, *uuid.UUID, *string) {
+	recordings := make([]dtos.CalendarEventRecordingDTO, 0, len(e.LinkedRecordings))
+	for _, lr := range e.LinkedRecordings {
+		if lr.Recording == nil {
+			continue
+		}
+		recordings = append(recordings, dtos.CalendarEventRecordingDTO{
+			ID:              lr.Recording.ID,
+			Title:           lr.Recording.Title,
+			Status:          lr.Recording.Status,
+			DurationSeconds: lr.Recording.DurationSeconds,
+			CreatedAt:       lr.Recording.CreatedAt,
+		})
+	}
+
+	if len(recordings) == 0 && e.Recording != nil {
+		recordings = append(recordings, dtos.CalendarEventRecordingDTO{
+			ID:              e.Recording.ID,
+			Title:           e.Recording.Title,
+			Status:          e.Recording.Status,
+			DurationSeconds: e.Recording.DurationSeconds,
+			CreatedAt:       e.Recording.CreatedAt,
+		})
+	}
+
+	primaryID := e.RecordingID
+	var primaryTitle *string
+	if e.Recording != nil && e.Recording.Title != "" {
+		title := e.Recording.Title
+		primaryTitle = &title
+	} else if len(recordings) > 0 {
+		if primaryID == nil {
+			firstID := recordings[0].ID
+			primaryID = &firstID
+		}
+		if recordings[0].Title != "" {
+			title := recordings[0].Title
+			primaryTitle = &title
+		}
+	}
+
+	return recordings, primaryID, primaryTitle
 }
 
 // ToggleEventAutoRecord toggles auto-recording for a single meeting event.
@@ -407,15 +448,8 @@ func (s *Service) ToggleEventAutoRecord(ctx context.Context, eventID uuid.UUID, 
 
 // LinkCalendarEventRecording links or unlinks a recording to a user's scheduled calendar event.
 func (s *Service) LinkCalendarEventRecording(ctx context.Context, eventID, userID uuid.UUID, recordingID *uuid.UUID) error {
-	evt, err := s.repo.GetScheduledCalendarEventByID(ctx, eventID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
-		}
-		return fmt.Errorf("failed to lookup calendar event: %w", err)
-	}
-	if evt.UserID != userID {
-		return constants.ErrForbidden
+	if err := s.verifyCalendarEventOwnership(ctx, eventID, userID); err != nil {
+		return err
 	}
 
 	if recordingID != nil {
@@ -429,6 +463,53 @@ func (s *Service) LinkCalendarEventRecording(ctx context.Context, eventID, userI
 			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
 		}
 		return fmt.Errorf("failed to link calendar event recording: %w", err)
+	}
+	return nil
+}
+
+// AddCalendarEventRecording links an additional recording to a user's scheduled calendar event.
+func (s *Service) AddCalendarEventRecording(ctx context.Context, eventID, userID, recordingID uuid.UUID) error {
+	if err := s.verifyCalendarEventOwnership(ctx, eventID, userID); err != nil {
+		return err
+	}
+	if err := s.verifyRecordingAccess(ctx, recordingID, userID); err != nil {
+		return err
+	}
+
+	if err := s.repo.AddCalendarEventRecording(ctx, eventID, userID, recordingID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
+		}
+		return fmt.Errorf("failed to add calendar event recording: %w", err)
+	}
+	return nil
+}
+
+// RemoveCalendarEventRecording removes a recording link from a user's scheduled calendar event.
+func (s *Service) RemoveCalendarEventRecording(ctx context.Context, eventID, userID, recordingID uuid.UUID) error {
+	if err := s.verifyCalendarEventOwnership(ctx, eventID, userID); err != nil {
+		return err
+	}
+
+	if err := s.repo.RemoveCalendarEventRecording(ctx, eventID, userID, recordingID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
+		}
+		return fmt.Errorf("failed to remove calendar event recording: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) verifyCalendarEventOwnership(ctx context.Context, eventID, userID uuid.UUID) error {
+	evt, err := s.repo.GetScheduledCalendarEventByID(ctx, eventID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apperror.New(http.StatusNotFound, constants.ResponseCodeNotFound, "calendar event not found")
+		}
+		return fmt.Errorf("failed to lookup calendar event: %w", err)
+	}
+	if evt.UserID != userID {
+		return constants.ErrForbidden
 	}
 	return nil
 }

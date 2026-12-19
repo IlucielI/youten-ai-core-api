@@ -872,6 +872,78 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/calendar/events/{id}/recordings:
+    post:
+      tags: [Integrations]
+      summary: Add Recording to Calendar Event
+      description: Links an additional recording to a scheduled calendar event idempotently.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddCalendarEventRecordingRequest'
+      responses:
+        '200':
+          description: Recording added to calendar event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/calendar/events/{id}/recordings/{recordingId}:
+    delete:
+      tags: [Integrations]
+      summary: Remove Recording from Calendar Event
+      description: Unlinks a recording from a scheduled calendar event and updates primary recording_id if needed.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: recordingId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Recording removed from calendar event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /v1/recordings/search:
     get:
       tags: [Intelligence & Search]
@@ -5408,6 +5480,36 @@ components:
           nullable: true
           example: 550e8400-e29b-41d4-a716-446655440000
 
+    AddCalendarEventRecordingRequest:
+      type: object
+      required:
+        - recording_id
+      properties:
+        recording_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+
+    CalendarEventRecordingItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          example: Weekly Product Sync
+        status:
+          type: string
+          example: COMPLETED
+        duration_seconds:
+          type: number
+          format: double
+          example: 1800.5
+        created_at:
+          type: string
+          format: date-time
+
     CalendarEventItem:
       type: object
       properties:
@@ -5459,6 +5561,10 @@ components:
         recording_title:
           type: string
           example: Weekly Product Sync
+        recordings:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarEventRecordingItem'
         error_message:
           type: string
         created_at:

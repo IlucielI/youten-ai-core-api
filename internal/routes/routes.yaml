@@ -607,6 +607,18 @@ routes:
     handler: LinkEventRecording
     auth: true
 
+  # Add a recording to an individual scheduled calendar event.
+  - method: POST
+    path: /v1/calendar/events/:id/recordings
+    handler: AddEventRecording
+    auth: true
+
+  # Remove a recording from an individual scheduled calendar event.
+  - method: DELETE
+    path: /v1/calendar/events/:id/recordings/:recordingId
+    handler: RemoveEventRecording
+    auth: true
+
   # Retrieve AI token and duration usage statistics for the authenticated user or workspace.
   - method: GET
     path: /v1/usage/ai

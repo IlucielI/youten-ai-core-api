@@ -410,3 +410,52 @@ func TestRepositories_ListScheduledCalendarEvents_OverlapAndPreload(t *testing.T
 		t.Errorf("expected 1 preloaded LinkedRecording, got %+v", events[0].LinkedRecordings)
 	}
 }
+
+func TestRepositories_FindCalendarEventsByRecordingIDs(t *testing.T) {
+	repo, mock, cleanup := setupMockCalendarDB(t)
+	defer cleanup()
+
+	// Empty input should return empty map without querying DB
+	emptyRes, err := repo.FindCalendarEventsByRecordingIDs(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("unexpected error on empty input: %v", err)
+	}
+	if len(emptyRes) != 0 {
+		t.Fatalf("expected empty map, got %d entries", len(emptyRes))
+	}
+
+	recID1 := uuid.New()
+	recID2 := uuid.New()
+	evtID1 := uuid.New()
+	evtID2 := uuid.New()
+	start1 := time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+	end1 := start1.Add(time.Hour)
+	start2 := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	end2 := start2.Add(30 * time.Minute)
+
+	joinedRows := sqlmock.NewRows([]string{"id", "title", "start_time", "end_time", "linked_recording_id"}).
+		AddRow(evtID1, "Weekly Sync", start1, end1, recID1)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT scheduled_calendar_events.*, calendar_event_recordings.recording_id AS linked_recording_id FROM "scheduled_calendar_events" INNER JOIN calendar_event_recordings ON calendar_event_recordings.calendar_event_id = scheduled_calendar_events.id WHERE calendar_event_recordings.recording_id IN ($1,$2) AND scheduled_calendar_events.deleted_at IS NULL ORDER BY scheduled_calendar_events.start_time ASC`)).
+		WithArgs(recID1, recID2).
+		WillReturnRows(joinedRows)
+
+	legacyRows := sqlmock.NewRows([]string{"id", "title", "start_time", "end_time", "recording_id"}).
+		AddRow(evtID1, "Weekly Sync", start1, end1, recID1). // duplicate of joined row for recID1
+		AddRow(evtID2, "Design Review", start2, end2, recID2)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "scheduled_calendar_events" WHERE recording_id IN ($1,$2) AND "scheduled_calendar_events"."deleted_at" IS NULL ORDER BY start_time ASC`)).
+		WithArgs(recID1, recID2).
+		WillReturnRows(legacyRows)
+
+	res, err := repo.FindCalendarEventsByRecordingIDs(context.Background(), []uuid.UUID{recID1, recID2})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res[recID1]) != 1 || res[recID1][0].Title != "Weekly Sync" {
+		t.Errorf("expected 1 deduplicated event for recID1, got %+v", res[recID1])
+	}
+	if len(res[recID2]) != 1 || res[recID2][0].Title != "Design Review" {
+		t.Errorf("expected 1 legacy event for recID2, got %+v", res[recID2])
+	}
+}

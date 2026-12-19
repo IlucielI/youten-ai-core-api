@@ -17,10 +17,30 @@ import (
 	"code-base-golang/internal/templates"
 )
 
-func formatWorkspaceCatalogItems(catalog []repositories.WorkspaceCatalogRecord) []templates.WorkspaceMeetingCatalogItem {
+func (s *Service) buildWorkspaceCatalogItems(ctx context.Context, rawCatalog []repositories.WorkspaceCatalogRecord) []templates.WorkspaceMeetingCatalogItem {
+	if len(rawCatalog) == 0 {
+		return nil
+	}
+	var eventsByRec map[uuid.UUID][]models.ScheduledCalendarEvent
+	if s.repo != nil {
+		recIDs := make([]uuid.UUID, 0, len(rawCatalog))
+		for _, c := range rawCatalog {
+			recIDs = append(recIDs, c.RecordingID)
+		}
+		if found, err := s.repo.FindCalendarEventsByRecordingIDs(ctx, recIDs); err == nil {
+			eventsByRec = found
+		}
+	}
+	return formatWorkspaceCatalogItems(rawCatalog, eventsByRec)
+}
+
+func formatWorkspaceCatalogItems(
+	catalog []repositories.WorkspaceCatalogRecord,
+	eventsByRec map[uuid.UUID][]models.ScheduledCalendarEvent,
+) []templates.WorkspaceMeetingCatalogItem {
 	items := make([]templates.WorkspaceMeetingCatalogItem, 0, len(catalog))
 	for _, c := range catalog {
-		dateStr := c.CreatedAt.Format("02 Jan 2006")
+		dateStr := timeutil.FormatWIBTimestamp(c.CreatedAt)
 		durStr := timeutil.FormatTimestamp(c.DurationSeconds)
 		cleanOverview := strings.TrimSpace(c.Overview)
 		runes := []rune(cleanOverview)
@@ -33,10 +53,22 @@ func formatWorkspaceCatalogItems(catalog []repositories.WorkspaceCatalogRecord) 
 			FolderName:         c.FolderName,
 			DurationFormatted:  durStr,
 			CreatedAtFormatted: dateStr,
+			CalendarSchedule:   formatCalendarScheduleSummary(eventsByRec[c.RecordingID]),
 			Overview:           cleanOverview,
 		})
 	}
 	return items
+}
+
+func formatCalendarScheduleSummary(events []models.ScheduledCalendarEvent) string {
+	if len(events) == 0 {
+		return ""
+	}
+	labels := make([]string, 0, len(events))
+	for _, evt := range events {
+		labels = append(labels, timeutil.FormatCalendarEventLabel(evt.Title, evt.StartTime, evt.EndTime))
+	}
+	return strings.Join(labels, "; ")
 }
 
 // BuildWorkspaceRAGPrompt constructs system and user prompts for cross-meeting Q&A over multiple meeting recordings.
@@ -115,7 +147,7 @@ func (s *Service) AskWorkspaceMemory(ctx context.Context, req dtos.WorkspaceAskR
 	var catalogItems []templates.WorkspaceMeetingCatalogItem
 	if isWorkspaceMember {
 		if rawCatalog, err := s.repo.GetWorkspaceMeetingCatalog(ctx, activeWsID, nil, constants.DefaultWorkspaceMeetingCatalogLimit); err == nil {
-			catalogItems = formatWorkspaceCatalogItems(rawCatalog)
+			catalogItems = s.buildWorkspaceCatalogItems(ctx, rawCatalog)
 		}
 	}
 
@@ -424,7 +456,7 @@ func (s *Service) InitiateWorkspaceChatStream(
 
 	var catalogItems []templates.WorkspaceMeetingCatalogItem
 	if rawCatalog, err := s.repo.GetWorkspaceMeetingCatalog(ctx, workspaceID, targetFolderID, constants.DefaultWorkspaceMeetingCatalogLimit); err == nil {
-		catalogItems = formatWorkspaceCatalogItems(rawCatalog)
+		catalogItems = s.buildWorkspaceCatalogItems(ctx, rawCatalog)
 	}
 
 	systemPrompt, userPrompt := BuildWorkspaceRAGPrompt(trimmedQ, matches, catalogItems...)

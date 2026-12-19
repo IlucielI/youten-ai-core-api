@@ -2,6 +2,7 @@ package timeutil_test
 
 import (
 	"testing"
+	"time"
 
 	"code-base-golang/internal/pkg/timeutil"
 )
@@ -31,5 +32,40 @@ func TestFormatTimestamp(t *testing.T) {
 				t.Errorf("FormatTimestamp(%v) = %q, want %q", tt.seconds, got, tt.expected)
 			}
 		})
+	}
+}
+
+func TestFormatWIBTimestamp(t *testing.T) {
+	if got := timeutil.FormatWIBTimestamp(time.Time{}); got != "" {
+		t.Errorf("expected empty string for zero time, got %q", got)
+	}
+	// 2026-12-19 07:30 UTC == Saturday, 19 Dec 2026, 14:30 WIB
+	utcTime := time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+	want := "Saturday, 19 Dec 2026, 14:30 WIB"
+	if got := timeutil.FormatWIBTimestamp(utcTime); got != want {
+		t.Errorf("FormatWIBTimestamp() = %q, want %q", got, want)
+	}
+}
+
+func TestFormatWIBEventRange(t *testing.T) {
+	start := time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+	sameDayEnd := time.Date(2026, 12, 19, 8, 30, 0, 0, time.UTC)
+	if got := timeutil.FormatWIBEventRange(start, sameDayEnd); got != "Saturday, 19 Dec 2026, 14:30 - 15:30 WIB" {
+		t.Errorf("same-day range = %q", got)
+	}
+
+	nextDayEnd := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	if got := timeutil.FormatWIBEventRange(start, nextDayEnd); got != "Saturday, 19 Dec 2026, 14:30 WIB - Sunday, 20 Dec 2026, 09:00 WIB" {
+		t.Errorf("multi-day range = %q", got)
+	}
+}
+
+func TestFormatCalendarEventLabel(t *testing.T) {
+	start := time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 19, 8, 30, 0, 0, time.UTC)
+	got := timeutil.FormatCalendarEventLabel("Weekly Sync", start, end)
+	want := "Weekly Sync (Saturday, 19 Dec 2026, 14:30 - 15:30 WIB)"
+	if got != want {
+		t.Errorf("FormatCalendarEventLabel() = %q, want %q", got, want)
 	}
 }

@@ -2,6 +2,9 @@
 WORKSPACE MEETING CATALOG (All available meetings in this workspace):
 {{range .Catalog}}
 - Meeting: "{{.Title}}"{{if .FolderName}} [Folder: {{.FolderName}}]{{end}} (Date: {{.CreatedAtFormatted}}, Duration: {{.DurationFormatted}})
+  {{- if .CalendarSchedule}}
+  Calendar Schedule: {{.CalendarSchedule}}
+  {{- end}}
   {{- if .Overview}}
   Overview: {{.Overview}}
   {{- end}}

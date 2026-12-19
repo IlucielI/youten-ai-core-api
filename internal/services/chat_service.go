@@ -94,6 +94,7 @@ func (s *Service) InitiateRecordingChatStream(
 			populateSummaryMetadata(meta, activeSum)
 		}
 	}
+	s.populateCalendarMetadata(ctx, rec.ID, meta)
 	if req.SummaryOverview != "" && meta.SummaryOverview == "" {
 		meta.SummaryOverview = req.SummaryOverview
 	}
@@ -148,6 +149,7 @@ func extractRecordingMetadata(rec *models.Recording) *dtos.RecordingContextMetad
 		Title:             rec.Title,
 		DurationSeconds:   rec.DurationSeconds,
 		DurationFormatted: timeutil.FormatTimestamp(rec.DurationSeconds),
+		RecordedDate:      timeutil.FormatWIBTimestamp(rec.CreatedAt),
 		SelectedTemplate:  rec.SelectedTemplate,
 		OutputLanguage:    rec.OutputLanguage,
 	}
@@ -196,6 +198,25 @@ func parseSpeakersFromAnalytics(raw interface{}) []string {
 	}
 
 	return speakers
+}
+
+func (s *Service) populateCalendarMetadata(ctx context.Context, recID uuid.UUID, meta *dtos.RecordingContextMetadata) {
+	if s.repo == nil || meta == nil {
+		return
+	}
+	eventsByRec, err := s.repo.FindCalendarEventsByRecordingIDs(ctx, []uuid.UUID{recID})
+	if err != nil {
+		return
+	}
+	events := eventsByRec[recID]
+	if len(events) == 0 {
+		return
+	}
+	labels := make([]string, 0, len(events))
+	for _, evt := range events {
+		labels = append(labels, timeutil.FormatCalendarEventLabel(evt.Title, evt.StartTime, evt.EndTime))
+	}
+	meta.CalendarEvents = labels
 }
 
 func populateSummaryMetadata(meta *dtos.RecordingContextMetadata, summary *models.Summary) {

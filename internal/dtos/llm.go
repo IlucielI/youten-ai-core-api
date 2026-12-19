@@ -61,6 +61,8 @@ type RecordingContextMetadata struct {
 	Title                 string   `json:"title,omitempty"`
 	DurationSeconds       float64  `json:"duration_seconds,omitempty"`
 	DurationFormatted     string   `json:"duration_formatted,omitempty"`
+	RecordedDate          string   `json:"recorded_date,omitempty"`
+	CalendarEvents        []string `json:"calendar_events,omitempty"`
 	SelectedTemplate      string   `json:"selected_template,omitempty"`
 	DetectedLanguage      string   `json:"detected_language,omitempty"`
 	OutputLanguage        string   `json:"output_language,omitempty"`

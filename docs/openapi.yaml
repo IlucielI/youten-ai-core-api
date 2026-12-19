@@ -3384,6 +3384,86 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /v1/legal/{type}:
+    get:
+      tags:
+        - System
+      summary: Get published legal document
+      description: Publicly retrieves a published legal document (Privacy Policy or Terms of Service) by canonical type or alias.
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [privacy_policy, privacy, terms_of_service, terms]
+      responses:
+        '200':
+          description: Legal document retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegalDocumentEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/admin/legal:
+    get:
+      tags:
+        - System
+      summary: Admin list legal documents
+      description: Lists all managed legal documents regardless of publication status.
+      security:
+        - AdminAuth: []
+      responses:
+        '200':
+          description: Legal documents retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegalDocumentsListEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/admin/legal/{type}:
+    put:
+      tags:
+        - System
+      summary: Admin update legal document
+      description: Creates or updates a managed legal document by canonical type or alias.
+      security:
+        - AdminAuth: []
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [privacy_policy, privacy, terms_of_service, terms]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateLegalDocumentRequest'
+      responses:
+        '200':
+          description: Legal document updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegalDocumentEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
 components:
   securitySchemes:
     BearerAuth:
@@ -5359,6 +5439,87 @@ components:
             total_pages:
               type: integer
               example: 1
+
+    LegalDocument:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        doc_type:
+          type: string
+          enum: [privacy_policy, terms_of_service]
+          example: privacy_policy
+        title:
+          type: string
+          example: Privacy Policy
+        content_markdown:
+          type: string
+          example: "# Privacy Policy\n\nWelcome to Youten AI."
+        version:
+          type: string
+          example: "1.0"
+        is_published:
+          type: boolean
+          example: true
+        updated_at:
+          type: string
+          format: date-time
+
+    UpdateLegalDocumentRequest:
+      type: object
+      required:
+        - title
+        - content_markdown
+        - version
+        - is_published
+      properties:
+        title:
+          type: string
+          maxLength: 255
+          example: Privacy Policy
+        content_markdown:
+          type: string
+          example: "# Privacy Policy\n\nUpdated content."
+        version:
+          type: string
+          maxLength: 32
+          example: "1.1"
+        is_published:
+          type: boolean
+          example: true
+
+    LegalDocumentEnvelope:
+      type: object
+      properties:
+        status:
+          type: string
+          example: success
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: Legal document retrieved successfully
+        data:
+          $ref: '#/components/schemas/LegalDocument'
+
+    LegalDocumentsListEnvelope:
+      type: object
+      properties:
+        status:
+          type: string
+          example: success
+        code:
+          type: string
+          example: OK
+        message:
+          type: string
+          example: Legal documents retrieved successfully
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/LegalDocument'
 
 
 

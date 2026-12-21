@@ -147,6 +147,7 @@ func (c *Controllers) StreamRecordingChat(ctx *gin.Context) {
 	pingTicker := time.NewTicker(15 * time.Second)
 	defer pingTicker.Stop()
 
+	streamStart := time.Now()
 	var fullContent strings.Builder
 	streaming := true
 
@@ -184,7 +185,17 @@ func (c *Controllers) StreamRecordingChat(ctx *gin.Context) {
 	saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	asstMsg, citations, err := c.svc.SaveAssistantChatMessage(saveCtx, id, result.SessionID, fullContent.String(), result.RetrievedChunkIDs)
+	asstMsg, citations, err := c.svc.SaveAssistantChatMessage(
+		saveCtx,
+		id,
+		result.SessionID,
+		fullContent.String(),
+		result.RetrievedChunkIDs,
+		dtos.ChatUsageMetrics{
+			PromptTokens: result.PromptTokens,
+			LatencyMs:    int(time.Since(streamStart).Milliseconds()),
+		},
+	)
 	if err != nil {
 		_ = sse.WriteChatError(ctx.Writer, "failed to persist assistant message")
 		return

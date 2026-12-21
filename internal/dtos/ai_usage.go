@@ -200,6 +200,12 @@ type UserAIUsageItemDTO struct {
 	CreatedAt        time.Time  `json:"created_at"`
 }
 
+// ChatUsageMetrics carries optional token and latency measurements for streaming chat persistence.
+type ChatUsageMetrics struct {
+	PromptTokens int
+	LatencyMs    int
+}
+
 // UserAIUsageResponse wraps user/workspace AI usage summary, trends, breakdown, and paginated items.
 type UserAIUsageResponse struct {
 	Summary    UserAIUsageSummaryDTO     `json:"summary"`

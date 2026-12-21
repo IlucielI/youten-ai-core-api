@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -100,18 +101,23 @@ func (s *Service) AskWorkspaceMemory(ctx context.Context, req dtos.WorkspaceAskR
 
 	trimmedQ := strings.TrimSpace(req.Question)
 
+	embStart := time.Now()
 	embeddings, err := s.embedding.CreateEmbeddings(ctx, []string{trimmedQ})
+	embLatencyMs := int(time.Since(embStart).Milliseconds())
 	if err != nil {
 		return nil, constants.ErrInternalServerError.Wrap(err)
 	}
 
 	var isWorkspaceMember bool
 	activeWsID, hasActiveWs := ctxmeta.GetWorkspaceID(ctx)
+	var wsPtr *uuid.UUID
 	if hasActiveWs && activeWsID != uuid.Nil {
 		if _, err := s.repo.FindWorkspaceMember(ctx, activeWsID, authUser.UserID); err == nil {
 			isWorkspaceMember = true
+			wsPtr = &activeWsID
 		}
 	}
+	s.recordQueryEmbeddingUsage(&authUser.UserID, wsPtr, nil, trimmedQ, embLatencyMs)
 
 	var matches []repositories.WorkspaceChunkMatch
 	if len(embeddings) > 0 && len(embeddings[0]) > 0 {
@@ -171,10 +177,26 @@ func (s *Service) AskWorkspaceMemory(ctx context.Context, req dtos.WorkspaceAskR
 		TopP:        &topP,
 	}
 
+	llmStart := time.Now()
 	chatResp, err := s.llm.GenerateChatResponse(ctx, systemPrompt, messages, chatOpts)
+	llmLatencyMs := int(time.Since(llmStart).Milliseconds())
 	if err != nil {
 		return nil, constants.ErrInternalServerError.Wrap(err)
 	}
+
+	promptTokens := EstimateChatPromptTokens(systemPrompt, messages)
+	compTokens := EstimateTokens(chatResp.Content)
+	s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
+		UserID:           &authUser.UserID,
+		WorkspaceID:      wsPtr,
+		ServiceType:      constants.AIServiceTypeWorkspaceChat.String(),
+		Provider:         s.cfg.LLMProvider,
+		ModelName:        s.cfg.LLMModel,
+		PromptTokens:     promptTokens,
+		CompletionTokens: compTokens,
+		TotalTokens:      promptTokens + compTokens,
+		LatencyMs:        llmLatencyMs,
+	})
 
 	return &dtos.WorkspaceAskResponse{
 		Answer:  chatResp.Content,
@@ -408,10 +430,13 @@ func (s *Service) InitiateWorkspaceChatStream(
 
 	// 2. Compute Embeddings & Perform Vector RAG Retrieval
 	trimmedQ := strings.TrimSpace(req.Question)
+	embStart := time.Now()
 	embeddings, err := s.embedding.CreateEmbeddings(ctx, []string{trimmedQ})
+	embLatencyMs := int(time.Since(embStart).Milliseconds())
 	if err != nil {
 		return nil, constants.ErrInternalServerError.Wrap(err)
 	}
+	s.recordQueryEmbeddingUsage(&userID, &workspaceID, nil, trimmedQ, embLatencyMs)
 
 	targetFolderID := req.FolderID
 	if targetFolderID == nil && session.FolderID != nil {
@@ -516,6 +541,7 @@ func (s *Service) SaveAssistantWorkspaceChatMessage(
 	content string,
 	citations []dtos.MeetingSourceCitation,
 	retrievedChunkIDs []uuid.UUID,
+	usageOpts ...dtos.ChatUsageMetrics,
 ) (*models.WorkspaceChatMessage, error) {
 	sess, err := s.repo.FindWorkspaceChatSessionByID(ctx, sessionID)
 	if err != nil || sess.WorkspaceID != workspaceID {
@@ -547,6 +573,15 @@ func (s *Service) SaveAssistantWorkspaceChatMessage(
 
 	compTokens := EstimateTokens(content)
 	promptTokens := 500
+	var latencyMs int
+	if len(usageOpts) > 0 {
+		if usageOpts[0].PromptTokens > 0 {
+			promptTokens = usageOpts[0].PromptTokens
+		}
+		if usageOpts[0].LatencyMs > 0 {
+			latencyMs = usageOpts[0].LatencyMs
+		}
+	}
 
 	s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
 		UserID:           userID,
@@ -557,6 +592,7 @@ func (s *Service) SaveAssistantWorkspaceChatMessage(
 		PromptTokens:     promptTokens,
 		CompletionTokens: compTokens,
 		TotalTokens:      promptTokens + compTokens,
+		LatencyMs:        latencyMs,
 	})
 
 	// Update session updated_at timestamp

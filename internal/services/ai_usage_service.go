@@ -37,6 +37,24 @@ func (s *Service) RecordAIUsageAsync(input dtos.AIUsageRecordInput) {
 	}()
 }
 
+// recordQueryEmbeddingUsage logs token and latency usage for a single RAG/search query embedding call.
+func (s *Service) recordQueryEmbeddingUsage(userID, workspaceID, recordingID *uuid.UUID, query string, latencyMs int) {
+	tokens := EstimateTokens(query)
+	if tokens <= 0 {
+		return
+	}
+	s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
+		UserID:       userID,
+		WorkspaceID:  workspaceID,
+		RecordingID:  recordingID,
+		ServiceType:  constants.AIServiceTypeEmbedding.String(),
+		ModelName:    s.cfg.EmbeddingModel,
+		PromptTokens: tokens,
+		TotalTokens:  tokens,
+		LatencyMs:    latencyMs,
+	})
+}
+
 // RecordAIUsageSync persists an AI operation ledger record and updates recording total token caches.
 func (s *Service) RecordAIUsageSync(ctx context.Context, input dtos.AIUsageRecordInput) error {
 	if s.repo == nil {

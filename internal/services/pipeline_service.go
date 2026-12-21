@@ -405,7 +405,9 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 		Prompt:        buildContextualSTTPrompt(recording.Title, sttLang),
 	}
 
+	sttStart := time.Now()
 	sttResult, err := s.TranscribeAudioAdaptive(ctx, audioReader, recording.DurationSeconds, sttOpts, recording.ID)
+	sttLatencyMs := int(time.Since(sttStart).Milliseconds())
 	close(heartbeatStop)
 	<-heartbeatDone
 	if err != nil {
@@ -417,6 +419,14 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 		return s.handleNoSpeechTranscription(ctx, recording, p, audioKey)
 	}
 
+	durationToSave := sttResult.Duration
+	if durationToSave <= 0 && recording.DurationSeconds > 0 {
+		durationToSave = recording.DurationSeconds
+	}
+	if durationToSave <= 0 && len(sttResult.Segments) > 0 {
+		durationToSave = sttResult.Segments[len(sttResult.Segments)-1].End
+	}
+
 	// Record AI execution usage for STT transcription
 	s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
 		UserID:       recording.UserID,
@@ -424,7 +434,8 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 		RecordingID:  &recording.ID,
 		ServiceType:  constants.AIServiceTypeSTT.String(),
 		ModelName:    s.cfg.STTModel,
-		AudioSeconds: recording.DurationSeconds,
+		AudioSeconds: durationToSave,
+		LatencyMs:    sttLatencyMs,
 	})
 
 	// Record separate Diarization usage if acoustic diarizer produced segments
@@ -435,7 +446,8 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 			RecordingID:  &recording.ID,
 			ServiceType:  constants.AIServiceTypeDiarization.String(),
 			ModelName:    s.cfg.STTDiarizeModel,
-			AudioSeconds: recording.DurationSeconds,
+			AudioSeconds: durationToSave,
+			LatencyMs:    sttLatencyMs,
 		})
 	}
 
@@ -465,11 +477,6 @@ func (s *Service) ProcessTranscription(ctx context.Context, p queue.RecordingPip
 			}
 		}
 		sttResult.Segments = splitSegs
-	}
-
-	durationToSave := sttResult.Duration
-	if durationToSave <= 0 && recording.DurationSeconds > 0 {
-		durationToSave = recording.DurationSeconds
 	}
 
 	// 1. Build and persist baseline transcript segments immediately so downstream stages
@@ -780,7 +787,9 @@ func (s *Service) ProcessIndexing(ctx context.Context, p queue.RecordingPipeline
 		return errors.New(errMsg)
 	}
 
+	embStart := time.Now()
 	embeddings, err := s.embedding.CreateEmbeddings(ctx, chunkTexts)
+	embLatencyMs := int(time.Since(embStart).Milliseconds())
 	if err != nil {
 		s.failAndLog(ctx, recording.ID, models.ErrCodeIndexingFail, fmt.Sprintf("embedding generation failed: %v", err))
 		return fmt.Errorf("embedding generation failed: %w", err)
@@ -799,6 +808,7 @@ func (s *Service) ProcessIndexing(ctx context.Context, p queue.RecordingPipeline
 		ModelName:    s.cfg.EmbeddingModel,
 		PromptTokens: embTokens,
 		TotalTokens:  embTokens,
+		LatencyMs:    embLatencyMs,
 	})
 
 	// Idempotent cleanup before inserting

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,10 +30,19 @@ func (s *Service) SearchWorkspaceSemantic(ctx context.Context, query dtos.Semant
 		threshold = 1
 	}
 
+	embStart := time.Now()
 	embeddings, err := s.embedding.CreateEmbeddings(ctx, []string{trimmedQuery})
+	embLatencyMs := int(time.Since(embStart).Milliseconds())
 	if err != nil {
 		return nil, constants.ErrInternalServerError.Wrap(err)
 	}
+	var wsPtr *uuid.UUID
+	if activeWsID, ok := ctxmeta.GetWorkspaceID(ctx); ok && activeWsID != uuid.Nil {
+		if _, err := s.repo.FindWorkspaceMember(ctx, activeWsID, authUser.UserID); err == nil {
+			wsPtr = &activeWsID
+		}
+	}
+	s.recordQueryEmbeddingUsage(&authUser.UserID, wsPtr, nil, trimmedQuery, embLatencyMs)
 	if len(embeddings) == 0 || len(embeddings[0]) == 0 {
 		return &dtos.SemanticSearchResponse{
 			Query:   trimmedQuery,
@@ -50,12 +60,8 @@ func (s *Service) SearchWorkspaceSemantic(ctx context.Context, query dtos.Semant
 		matches []repositories.WorkspaceChunkMatch
 		mErr    error
 	)
-	if activeWsID, ok := ctxmeta.GetWorkspaceID(ctx); ok && activeWsID != uuid.Nil {
-		if _, err := s.repo.FindWorkspaceMember(ctx, activeWsID, authUser.UserID); err == nil {
-			matches, mErr = s.repo.SearchWorkspaceTranscriptChunksByWorkspace(ctx, activeWsID, embeddings[0], query.Limit, maxDistance)
-		} else {
-			matches, mErr = s.repo.SearchWorkspaceTranscriptChunks(ctx, authUser.UserID, embeddings[0], query.Limit, maxDistance)
-		}
+	if wsPtr != nil {
+		matches, mErr = s.repo.SearchWorkspaceTranscriptChunksByWorkspace(ctx, *wsPtr, embeddings[0], query.Limit, maxDistance)
 	} else {
 		matches, mErr = s.repo.SearchWorkspaceTranscriptChunks(ctx, authUser.UserID, embeddings[0], query.Limit, maxDistance)
 	}

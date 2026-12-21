@@ -245,6 +245,7 @@ func (s *Service) SaveAssistantChatMessage(
 	sessionID uuid.UUID,
 	content string,
 	chunkIDs []string,
+	usageOpts ...dtos.ChatUsageMetrics,
 ) (*models.ChatMessage, []string, error) {
 	citations := ExtractCitations(content)
 	if citations == nil {
@@ -279,6 +280,15 @@ func (s *Service) SaveAssistantChatMessage(
 
 	compTokens := EstimateTokens(content)
 	promptTokens := 500
+	var latencyMs int
+	if len(usageOpts) > 0 {
+		if usageOpts[0].PromptTokens > 0 {
+			promptTokens = usageOpts[0].PromptTokens
+		}
+		if usageOpts[0].LatencyMs > 0 {
+			latencyMs = usageOpts[0].LatencyMs
+		}
+	}
 	var wsID *uuid.UUID
 	if rec, rErr := s.repo.FindRecordingByID(ctx, recordingID); rErr == nil && rec != nil {
 		wsID = rec.WorkspaceID
@@ -296,6 +306,7 @@ func (s *Service) SaveAssistantChatMessage(
 		PromptTokens:     promptTokens,
 		CompletionTokens: compTokens,
 		TotalTokens:      promptTokens + compTokens,
+		LatencyMs:        latencyMs,
 	})
 
 	return asstMsg, citations, nil
@@ -533,10 +544,17 @@ func (s *Service) retrieveVectorTopKChunks(
 	if s.embedding == nil || s.repo == nil {
 		return nil, nil
 	}
+	embStart := time.Now()
 	embeddings, err := s.embedding.CreateEmbeddings(ctx, []string{query})
+	embLatencyMs := int(time.Since(embStart).Milliseconds())
 	if err != nil || len(embeddings) == 0 || len(embeddings[0]) == 0 {
 		return nil, nil
 	}
+	var embUserID *uuid.UUID
+	if authUserID, ok := ctxmeta.GetAuthUserID(ctx); ok && authUserID != uuid.Nil {
+		embUserID = &authUserID
+	}
+	s.recordQueryEmbeddingUsage(embUserID, nil, &recID, query, embLatencyMs)
 	chunks, err := s.repo.SearchSimilarTranscriptChunks(ctx, recID, embeddings[0], topK)
 	if err != nil || len(chunks) == 0 {
 		return nil, nil

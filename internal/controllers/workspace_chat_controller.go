@@ -157,6 +157,7 @@ func (c *Controllers) StreamWorkspaceChat(ctx *gin.Context) {
 	pingTicker := time.NewTicker(15 * time.Second)
 	defer pingTicker.Stop()
 
+	streamStart := time.Now()
 	var fullContent strings.Builder
 	streaming := true
 
@@ -201,6 +202,10 @@ func (c *Controllers) StreamWorkspaceChat(ctx *gin.Context) {
 		fullContent.String(),
 		result.Sources,
 		result.RetrievedChunkIDs,
+		dtos.ChatUsageMetrics{
+			PromptTokens: result.PromptTokens,
+			LatencyMs:    int(time.Since(streamStart).Milliseconds()),
+		},
 	)
 	if err != nil {
 		_ = sse.WriteChatError(ctx.Writer, "failed to persist assistant message")

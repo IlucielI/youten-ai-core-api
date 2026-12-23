@@ -288,6 +288,8 @@ func TestService_UploadRecording_AuthWithWorkspaceID(t *testing.T) {
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
+			sqlmock.AnyArg(),
 			false,
 			sqlmock.AnyArg(),
 			sqlmock.AnyArg(),

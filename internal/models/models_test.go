@@ -18,6 +18,7 @@ func TestTableNames(t *testing.T) {
 		{model: AuditLog{}, expected: "audit_logs"},
 		{model: Template{}, expected: "templates"},
 		{model: Recording{}, expected: "recordings"},
+		{model: RecordingAttachment{}, expected: "recording_attachments"},
 		{model: TranscriptSegment{}, expected: "transcript_segments"},
 		{model: TranscriptChunk{}, expected: "transcript_chunks"},
 		{model: Summary{}, expected: "summaries"},

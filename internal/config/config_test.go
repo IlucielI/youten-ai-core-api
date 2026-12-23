@@ -471,5 +471,34 @@ func TestConfig_AIUSDToIDRRateFallback(t *testing.T) {
 	}
 }
 
+func TestConfig_DocumentSettings(t *testing.T) {
+	cfg := config.Load()
+	if cfg.MaxDocumentSizeMB != 20 {
+		t.Errorf("expected default MaxDocumentSizeMB 20, got %d", cfg.MaxDocumentSizeMB)
+	}
+	if cfg.MaxGuestDocumentSizeMB != 5 {
+		t.Errorf("expected default MaxGuestDocumentSizeMB 5, got %d", cfg.MaxGuestDocumentSizeMB)
+	}
+	if cfg.MaxWorkspaceDocuments != 100 {
+		t.Errorf("expected default MaxWorkspaceDocuments 100, got %d", cfg.MaxWorkspaceDocuments)
+	}
+	if cfg.MaxDocumentOCRPages != 30 {
+		t.Errorf("expected default MaxDocumentOCRPages 30, got %d", cfg.MaxDocumentOCRPages)
+	}
+
+	t.Setenv("MAX_DOCUMENT_SIZE_MB", "50")
+	t.Setenv("MAX_GUEST_DOCUMENT_SIZE_MB", "10")
+	t.Setenv("MAX_WORKSPACE_DOCUMENTS", "250")
+	t.Setenv("MAX_DOCUMENT_OCR_PAGES", "45")
+
+	overridden := config.Load()
+	if overridden.MaxDocumentSizeMB != 50 ||
+		overridden.MaxGuestDocumentSizeMB != 10 ||
+		overridden.MaxWorkspaceDocuments != 250 ||
+		overridden.MaxDocumentOCRPages != 45 {
+		t.Errorf("unexpected overridden document config values: %+v", overridden)
+	}
+}
+
 
 

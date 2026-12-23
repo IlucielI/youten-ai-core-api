@@ -27,6 +27,8 @@ WORKDIR /app
 COPY --from=builder /out/api /app/api
 COPY --from=builder /src/migrations /app/migrations
 
+USER root
+RUN apk add --no-cache poppler-utils
 USER app
 
 EXPOSE 8080

@@ -48,6 +48,8 @@ type Recording struct {
 	IsShareEnabled   bool       `gorm:"not null;default:false" json:"is_share_enabled"`
 	Title            string     `gorm:"type:varchar(255);not null" json:"title"`
 	OriginalFilename string     `gorm:"type:varchar(255);not null" json:"original_filename"`
+	ItemType         string     `gorm:"type:varchar(20);not null;default:'RECORDING';index:idx_recordings_item_type" json:"item_type"`
+	MimeType         *string    `gorm:"type:varchar(150)" json:"mime_type,omitempty"`
 	FileSizeBytes    int64      `gorm:"not null;default:0" json:"file_size_bytes"`
 	DurationSeconds  float64    `gorm:"not null;default:0" json:"duration_seconds"`
 	TotalTokensUsed  int        `gorm:"not null;default:0" json:"total_tokens_used"`

@@ -42,7 +42,14 @@ func (s *Service) GetGoogleCalendarAuthURL(ctx context.Context, userID uuid.UUID
 		return nil, fmt.Errorf("failed to generate secure oauth state: %w", err)
 	}
 
-	authURL := s.googleCalendar.GetAuthURL(encryptedState)
+	var loginHint string
+	if s.repo != nil {
+		if user, lookupErr := s.repo.FindUserByID(ctx, userID); lookupErr == nil && user != nil && strings.TrimSpace(user.Email) != "" {
+			loginHint = strings.TrimSpace(user.Email)
+		}
+	}
+
+	authURL := s.googleCalendar.GetAuthURL(encryptedState, loginHint)
 	return &dtos.GoogleCalendarAuthURLResponse{
 		AuthURL: authURL,
 		State:   encryptedState,

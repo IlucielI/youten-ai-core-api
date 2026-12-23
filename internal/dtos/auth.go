@@ -29,6 +29,8 @@ type UserResponse struct {
 	MaxFileSizeMB         int        `json:"max_file_size_mb"`
 	MaxFileSizeMBOverride *int       `json:"max_file_size_mb_override,omitempty"`
 	EmailVerified         bool       `json:"email_verified"`
+	HasPassword           bool       `json:"has_password"`
+	GoogleLinked          bool       `json:"google_linked"`
 	CreatedAt             time.Time  `json:"created_at"`
 }
 
@@ -127,6 +129,24 @@ type RegisterResponse struct {
 	User                 UserResponse `json:"user"`
 	RequiresVerification bool         `json:"requires_verification"`
 	Message              string       `json:"message"`
+}
+
+// GoogleAuthURLResponse represents the Google OAuth login authorization URL and CSRF state.
+type GoogleAuthURLResponse struct {
+	AuthURL string `json:"auth_url"`
+	State   string `json:"state"`
+}
+
+// GoogleAuthCallbackRequest defines the input payload for Google OAuth login callback.
+type GoogleAuthCallbackRequest struct {
+	Code      string `json:"code"`
+	State     string `json:"state"`
+	AnonToken string `json:"anon_token,omitempty"`
+}
+
+// SetPasswordRequest defines the input payload for setting an initial password on an OAuth-only account.
+type SetPasswordRequest struct {
+	NewPassword string `json:"new_password"`
 }
 
 

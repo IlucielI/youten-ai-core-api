@@ -22,7 +22,7 @@ import (
 
 type dummyCalendarClient struct{}
 
-func (d *dummyCalendarClient) GetAuthURL(state string) string {
+func (d *dummyCalendarClient) GetAuthURL(state string, loginHint ...string) string {
 	return "https://accounts.google.com/o/oauth2/v2/auth?state=" + state
 }
 

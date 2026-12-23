@@ -42,6 +42,27 @@ func (r *Repositories) FindUserByEmail(ctx context.Context, email string) (*mode
 	return &user, nil
 }
 
+// FindUserByGoogleSub retrieves a user by their Google OAuth subject ID.
+func (r *Repositories) FindUserByGoogleSub(ctx context.Context, sub string) (*models.User, error) {
+	var user models.User
+	if err := r.db.WithContext(ctx).Where("google_sub = ? AND deleted_at IS NULL", sub).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+// UpdateUserGoogleSub links a Google OAuth subject ID to an existing user.
+func (r *Repositories) UpdateUserGoogleSub(ctx context.Context, userID uuid.UUID, sub string) error {
+	res := r.db.WithContext(ctx).Model(&models.User{}).Where("id = ? AND deleted_at IS NULL", userID).Update("google_sub", sub)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // UpdateUserRoleID updates the assigned user role for a user.
 func (r *Repositories) UpdateUserRoleID(ctx context.Context, id uuid.UUID, roleID uuid.UUID) error {
 	res := r.db.WithContext(ctx).Model(&models.User{}).Where("id = ? AND deleted_at IS NULL", id).Update("role_id", roleID)

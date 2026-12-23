@@ -31,10 +31,11 @@ type Service struct {
 	localOCR           LocalOCRExtractor
 	mediaLinkExtractor MediaLinkExtractor
 	mediaFetcher       MediaFetcher
-	sseHub             sse.Hub
-	botProviders       map[string]MeetingBotProvider
-	googleCalendar     GoogleCalendarClient
-	resendMu          sync.Mutex
+	sseHub                sse.Hub
+	botProviders          map[string]MeetingBotProvider
+	googleCalendar        GoogleCalendarClient
+	googleOAuthHTTPClient *http.Client
+	resendMu              sync.Mutex
 	resendCooldowns   map[string]time.Time
 	resendDailyCounts map[string]int
 }
@@ -96,6 +97,11 @@ func (s *Service) SetMailer(mailer EmailSender) {
 func (s *Service) WithMailer(mailer EmailSender) *Service {
 	s.mailer = mailer
 	return s
+}
+
+// SetGoogleOAuthHTTPClient sets the HTTP client used for Google OAuth sign-in exchanges.
+func (s *Service) SetGoogleOAuthHTTPClient(client *http.Client) {
+	s.googleOAuthHTTPClient = client
 }
 
 // Mailer returns the underlying email sender adapter.

@@ -17,7 +17,8 @@ const (
 type User struct {
 	BaseModel
 	Email              string     `gorm:"type:varchar(255);not null;uniqueIndex:uidx_users_email,where:deleted_at IS NULL" json:"email"`
-	PasswordHash       string     `gorm:"type:varchar(255);not null" json:"-"`
+	PasswordHash       string     `gorm:"type:varchar(255);not null;default:''" json:"-"`
+	GoogleSub          *string    `gorm:"type:varchar(255)" json:"-"`
 	FullName           string     `gorm:"type:varchar(255);not null" json:"full_name"`
 	Status             UserStatus `gorm:"type:varchar(50);not null;default:'active';index:idx_users_status" json:"status"`
 	RoleID             *uuid.UUID `gorm:"type:uuid;index:idx_users_role_id" json:"role_id,omitempty"`

@@ -42,7 +42,7 @@ type CalendarSyncResult struct {
 
 // GoogleCalendarClient defines the consumer port interface for interacting with Google OAuth and Calendar API.
 type GoogleCalendarClient interface {
-	GetAuthURL(state string) string
+	GetAuthURL(state string, loginHint ...string) string
 	ExchangeCode(ctx context.Context, code string) (*CalendarOAuthTokenResult, *CalendarUserInfo, error)
 	RefreshToken(ctx context.Context, refreshToken string) (*CalendarOAuthTokenResult, error)
 	FetchEvents(ctx context.Context, accessToken string, syncToken string, timeMin time.Time) (*CalendarSyncResult, error)

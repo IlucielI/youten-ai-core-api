@@ -398,6 +398,42 @@ routes:
     handler: DeleteRecording
     auth: true
 
+  # Upload a standalone document to the active workspace.
+  - method: POST
+    path: /v1/documents/upload
+    handler: UploadDocument
+    auth: true
+
+  # Generate a temporary presigned download URL for a document.
+  - method: GET
+    path: /v1/documents/:id/download
+    handler: GetDocumentDownloadURL
+    optional_auth: true
+
+  # Upload and attach a new supporting document to a recording.
+  - method: POST
+    path: /v1/recordings/:id/attachments
+    handler: AttachNewDocumentToRecording
+    optional_auth: true
+
+  # Link an existing workspace document to a recording.
+  - method: POST
+    path: /v1/recordings/:id/attachments/link
+    handler: LinkExistingDocumentToRecording
+    auth: true
+
+  # List documents attached to a recording.
+  - method: GET
+    path: /v1/recordings/:id/attachments
+    handler: ListRecordingAttachments
+    optional_auth: true
+
+  # Detach a document from a recording without deleting the document.
+  - method: DELETE
+    path: /v1/recordings/:id/attachments/:docId
+    handler: DetachDocumentFromRecording
+    optional_auth: true
+
   # Claim a single guest recording into the authenticated account.
   - method: POST
     path: /v1/recordings/:id/claim

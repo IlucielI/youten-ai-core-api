@@ -358,8 +358,8 @@ func TestService_ClaimRecording_ClaimRepoNotFound(t *testing.T) {
 			AddRow(recID, true, nil, "valid-token"))
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"updated_at"=\$3 WHERE \(id = \$4 AND ownership_token = \$5 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
-		WithArgs(false, userID, sqlmock.AnyArg(), recID, "valid-token").
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"updated_at"=\$4 WHERE \(id = \$5 AND ownership_token = \$6 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(nil, false, userID, sqlmock.AnyArg(), recID, "valid-token").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
@@ -382,8 +382,8 @@ func TestService_ClaimRecording_ClaimRepoError(t *testing.T) {
 			AddRow(recID, true, nil, "valid-token"))
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"updated_at"=\$3 WHERE \(id = \$4 AND ownership_token = \$5 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
-		WithArgs(false, userID, sqlmock.AnyArg(), recID, "valid-token").
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"updated_at"=\$4 WHERE \(id = \$5 AND ownership_token = \$6 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(nil, false, userID, sqlmock.AnyArg(), recID, "valid-token").
 		WillReturnError(errors.New("db update error"))
 	mock.ExpectRollback()
 
@@ -406,8 +406,8 @@ func TestService_ClaimRecording_Success(t *testing.T) {
 			AddRow(recID, true, nil, "valid-token"))
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"updated_at"=\$3 WHERE \(id = \$4 AND ownership_token = \$5 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
-		WithArgs(false, userID, sqlmock.AnyArg(), recID, "valid-token").
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"updated_at"=\$4 WHERE \(id = \$5 AND ownership_token = \$6 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(nil, false, userID, sqlmock.AnyArg(), recID, "valid-token").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
@@ -432,8 +432,8 @@ func TestService_ClaimRecording_SuccessWithWorkspaceID(t *testing.T) {
 			AddRow(recID, true, nil, "valid-token"))
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"workspace_id"=\$3,"updated_at"=\$4 WHERE \(id = \$5 AND ownership_token = \$6 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
-		WithArgs(false, userID, wsID, sqlmock.AnyArg(), recID, "valid-token").
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"workspace_id"=\$4,"updated_at"=\$5 WHERE \(id = \$6 AND ownership_token = \$7 AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(nil, false, userID, wsID, sqlmock.AnyArg(), recID, "valid-token").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
@@ -504,9 +504,15 @@ func TestService_ClaimBulkRecordings_PartialMatch(t *testing.T) {
 		WithArgs("tok-1", "tok-2").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
 			AddRow(recID, "tok-1", true))
+	mock.ExpectQuery(`SELECT "document_id" FROM "recording_attachments" WHERE recording_id IN \(\$1\)`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"document_id"}))
+	mock.ExpectQuery(`SELECT \* FROM "workspaces" WHERE \(owner_user_id = \$1 AND type = \$2\) AND "workspaces"\."deleted_at" IS NULL.*LIMIT \$3`).
+		WithArgs(userID, constants.WorkspaceTypePersonal, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
 
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"updated_at"=\$3 WHERE id IN \(\$4\) AND "recordings"\."deleted_at" IS NULL`).
-		WithArgs(false, userID, sqlmock.AnyArg(), recID).
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"updated_at"=\$4 WHERE \(id IN \(\$5\) AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(nil, false, userID, sqlmock.AnyArg(), recID).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
@@ -556,9 +562,15 @@ func TestService_ClaimBulkRecordings_Success(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "ownership_token", "is_guest"}).
 			AddRow(recID1, "tok-1", true).
 			AddRow(recID2, "tok-2", true))
+	mock.ExpectQuery(`SELECT "document_id" FROM "recording_attachments" WHERE recording_id IN \(\$1,\$2\)`).
+		WithArgs(recID1, recID2).
+		WillReturnRows(sqlmock.NewRows([]string{"document_id"}))
+	mock.ExpectQuery(`SELECT \* FROM "workspaces" WHERE \(owner_user_id = \$1 AND type = \$2\) AND "workspaces"\."deleted_at" IS NULL.*LIMIT \$3`).
+		WithArgs(userID, constants.WorkspaceTypePersonal, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
 
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"updated_at"=\$3 WHERE id IN \(\$4,\$5\) AND "recordings"\."deleted_at" IS NULL`).
-		WithArgs(false, userID, sqlmock.AnyArg(), recID1, recID2).
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"updated_at"=\$4 WHERE \(id IN \(\$5,\$6\) AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(nil, false, userID, sqlmock.AnyArg(), recID1, recID2).
 		WillReturnResult(sqlmock.NewResult(1, 2))
 	mock.ExpectCommit()
 

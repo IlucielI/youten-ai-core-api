@@ -555,7 +555,17 @@ func (s *Service) retrieveVectorTopKChunks(
 		embUserID = &authUserID
 	}
 	s.recordQueryEmbeddingUsage(embUserID, nil, &recID, query, embLatencyMs)
-	chunks, err := s.repo.SearchSimilarTranscriptChunks(ctx, recID, embeddings[0], topK)
+
+	docIDs, docTitles := s.listAttachedDocumentIDs(ctx, recID)
+	var chunks []models.TranscriptChunk
+	if len(docIDs) > 0 {
+		searchIDs := make([]uuid.UUID, 0, 1+len(docIDs))
+		searchIDs = append(searchIDs, recID)
+		searchIDs = append(searchIDs, docIDs...)
+		chunks, err = s.repo.SearchSimilarTranscriptChunksMulti(ctx, searchIDs, embeddings[0], topK)
+	} else {
+		chunks, err = s.repo.SearchSimilarTranscriptChunks(ctx, recID, embeddings[0], topK)
+	}
 	if err != nil || len(chunks) == 0 {
 		return nil, nil
 	}
@@ -563,9 +573,15 @@ func (s *Service) retrieveVectorTopKChunks(
 	chunkData := make([]dtos.TranscriptChunkData, 0, len(chunks))
 	retrievedIDs := make([]string, 0, len(chunks))
 	for _, c := range chunks {
+		content := c.Content
+		if c.RecordingID != recID {
+			if title := docTitles[c.RecordingID]; title != "" {
+				content = fmt.Sprintf("[Attachment: %s]\n%s", title, content)
+			}
+		}
 		chunkData = append(chunkData, dtos.TranscriptChunkData{
 			ChunkIndex: c.ChunkIndex,
-			Content:    c.Content,
+			Content:    content,
 			StartTime:  c.StartTime,
 			EndTime:    c.EndTime,
 		})
@@ -611,8 +627,13 @@ func (s *Service) retrieveFullTranscriptContext(
 	keyframes, _ := s.repo.ListVideoKeyframesByRecordingID(ctx, recID)
 
 	if err != nil || len(segments) == 0 {
+		var fallback []dtos.TranscriptChunkData
 		if len(keyframes) > 0 {
-			return buildVisualKeyframeChunks(keyframes, 0), nil
+			fallback = append(fallback, buildVisualKeyframeChunks(keyframes, 0)...)
+		}
+		fallback = append(fallback, s.buildAttachedDocumentChunks(ctx, recID, len(fallback))...)
+		if len(fallback) > 0 {
+			return fallback, nil
 		}
 		return s.retrieveVectorTopKChunks(ctx, recID, query, constants.DefaultRecordingChatTopK)
 	}
@@ -622,8 +643,13 @@ func (s *Service) retrieveFullTranscriptContext(
 		OverlapTokens: 0,
 	})
 	if len(allChunks) == 0 {
+		var fallback []dtos.TranscriptChunkData
 		if len(keyframes) > 0 {
-			return buildVisualKeyframeChunks(keyframes, 0), nil
+			fallback = append(fallback, buildVisualKeyframeChunks(keyframes, 0)...)
+		}
+		fallback = append(fallback, s.buildAttachedDocumentChunks(ctx, recID, len(fallback))...)
+		if len(fallback) > 0 {
+			return fallback, nil
 		}
 		return s.retrieveVectorTopKChunks(ctx, recID, query, constants.DefaultRecordingChatTopK)
 	}
@@ -634,6 +660,7 @@ func (s *Service) retrieveFullTranscriptContext(
 	}
 	if totalTokens <= s.resolveChatFullTranscriptBudgetTokens(ctx) {
 		allChunks = append(allChunks, buildVisualKeyframeChunks(keyframes, len(allChunks))...)
+		allChunks = append(allChunks, s.buildAttachedDocumentChunks(ctx, recID, len(allChunks))...)
 		return allChunks, nil
 	}
 
@@ -641,7 +668,57 @@ func (s *Service) retrieveFullTranscriptContext(
 	vectorChunks, vectorIDs := s.retrieveVectorTopKChunks(ctx, recID, query, constants.DefaultRecordingChatTopK)
 	merged := mergeChronologicalAndVectorChunks(sampled, vectorChunks)
 	merged = append(merged, buildVisualKeyframeChunks(keyframes, len(merged))...)
+	merged = append(merged, s.buildAttachedDocumentChunks(ctx, recID, len(merged))...)
 	return merged, vectorIDs
+}
+
+func (s *Service) listAttachedDocumentIDs(ctx context.Context, recID uuid.UUID) ([]uuid.UUID, map[uuid.UUID]string) {
+	if s.repo == nil {
+		return nil, nil
+	}
+	attachments, err := s.repo.ListRecordingAttachments(ctx, recID)
+	if err != nil || len(attachments) == 0 {
+		return nil, nil
+	}
+	ids := make([]uuid.UUID, 0, len(attachments))
+	titles := make(map[uuid.UUID]string, len(attachments))
+	for _, att := range attachments {
+		if att.Document == nil {
+			continue
+		}
+		ids = append(ids, att.DocumentID)
+		titles[att.DocumentID] = att.Document.Title
+	}
+	return ids, titles
+}
+
+func (s *Service) buildAttachedDocumentChunks(ctx context.Context, recID uuid.UUID, startIdx int) []dtos.TranscriptChunkData {
+	docIDs, docTitles := s.listAttachedDocumentIDs(ctx, recID)
+	if len(docIDs) == 0 {
+		return nil
+	}
+	var out []dtos.TranscriptChunkData
+	idx := startIdx
+	for _, docID := range docIDs {
+		segs, err := s.repo.ListTranscriptSegmentsByRecordingID(ctx, docID)
+		if err != nil || len(segs) == 0 {
+			continue
+		}
+		docChunks := ChunkModelSegments(segs, dtos.ChunkerConfig{
+			MaxTokens:     constants.FullTranscriptChunkTokens,
+			OverlapTokens: 0,
+		})
+		title := docTitles[docID]
+		for _, c := range docChunks {
+			c.ChunkIndex = idx
+			if title != "" {
+				c.Content = fmt.Sprintf("[Attachment: %s]\n%s", title, c.Content)
+			}
+			out = append(out, c)
+			idx++
+		}
+	}
+	return out
 }
 
 func sampleChronologicalChunks(chunks []dtos.TranscriptChunkData, maxCount int) []dtos.TranscriptChunkData {

@@ -112,11 +112,19 @@ func (r *Repositories) ListTranscriptChunksByRecordingID(ctx context.Context, re
 
 // SearchSimilarTranscriptChunks performs pgvector Cosine Distance nearest-neighbor search, omitting raw embeddings.
 func (r *Repositories) SearchSimilarTranscriptChunks(ctx context.Context, recordingID uuid.UUID, queryEmbedding []float32, topK int) ([]models.TranscriptChunk, error) {
+	return r.SearchSimilarTranscriptChunksMulti(ctx, []uuid.UUID{recordingID}, queryEmbedding, topK)
+}
+
+// SearchSimilarTranscriptChunksMulti performs pgvector Cosine Distance nearest-neighbor search across multiple recording/document IDs.
+func (r *Repositories) SearchSimilarTranscriptChunksMulti(ctx context.Context, recordingIDs []uuid.UUID, queryEmbedding []float32, topK int) ([]models.TranscriptChunk, error) {
+	if len(recordingIDs) == 0 {
+		return nil, nil
+	}
 	vec := models.Vector(queryEmbedding)
 	var chunks []models.TranscriptChunk
 	err := r.db.WithContext(ctx).
 		Omit("embedding").
-		Where("recording_id = ?", recordingID).
+		Where("recording_id IN (?)", recordingIDs).
 		Order(clause.OrderBy{
 			Expression: clause.Expr{
 				SQL:  "embedding <=> ?",

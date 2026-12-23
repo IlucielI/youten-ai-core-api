@@ -114,6 +114,8 @@ type RecordingUploadResponse struct {
 	ID               string    `json:"id"`
 	Title            string    `json:"title"`
 	OriginalFilename string    `json:"original_filename"`
+	ItemType         string    `json:"item_type"`
+	MimeType         *string   `json:"mime_type,omitempty"`
 	FileSizeBytes    int64     `json:"file_size_bytes"`
 	Status           string    `json:"status"`
 	SelectedTemplate string    `json:"selected_template"`
@@ -237,6 +239,8 @@ type RecordingDetailResponse struct {
 	UserID           *string                `json:"user_id,omitempty"`
 	Title            string                 `json:"title"`
 	OriginalFilename string                 `json:"original_filename"`
+	ItemType         string                 `json:"item_type"`
+	MimeType         *string                `json:"mime_type,omitempty"`
 	FileSizeBytes    int64                  `json:"file_size_bytes"`
 	DurationSeconds  float64                `json:"duration_seconds"`
 	TotalTokensUsed  int                    `json:"total_tokens_used"`
@@ -269,6 +273,8 @@ type RecordingListItem struct {
 	FolderID         *string   `json:"folder_id,omitempty"`
 	Title            string    `json:"title"`
 	OriginalFilename string    `json:"original_filename"`
+	ItemType         string    `json:"item_type"`
+	MimeType         *string   `json:"mime_type,omitempty"`
 	FileSizeBytes    int64     `json:"file_size_bytes"`
 	DurationSeconds  float64   `json:"duration_seconds"`
 	TotalTokensUsed  int       `json:"total_tokens_used"`
@@ -292,6 +298,7 @@ type RecordingFilterQuery struct {
 	Search      string  `form:"search" json:"search"`
 	Status      string  `form:"status" json:"status"`
 	Template    string  `form:"template" json:"template"`
+	ItemType    string  `form:"item_type" json:"item_type"`
 	WorkspaceID *string `form:"workspace_id" json:"workspace_id"`
 	FolderID    *string `form:"folder_id" json:"folder_id"`
 	Page        int     `form:"page" json:"page"`
@@ -309,6 +316,10 @@ func (q *RecordingFilterQuery) SetDefaults() {
 		q.Limit = 10
 	} else if q.Limit > 100 {
 		q.Limit = 100
+	}
+	q.ItemType = strings.ToUpper(strings.TrimSpace(q.ItemType))
+	if q.ItemType != constants.RecordingItemTypeRecording && q.ItemType != constants.RecordingItemTypeDocument {
+		q.ItemType = ""
 	}
 	q.SortBy = strings.ToLower(strings.TrimSpace(q.SortBy))
 	switch q.SortBy {

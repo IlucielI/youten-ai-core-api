@@ -14,6 +14,11 @@ const (
 	TopicRecordingCompleted  = "recording.completed"
 	TopicRecordingFailed     = "recording.failed"
 
+	// Document processing domain events
+	TopicDocumentUploaded = "document.uploaded"
+	TopicDocumentExtract  = "document.extract"
+	QueueDocumentExtract  = "document.extract"
+
 	// Administrative domain events
 	TopicAdminAuditLog = "admin.audit.created"
 

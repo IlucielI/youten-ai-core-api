@@ -142,6 +142,18 @@ var (
 	// ErrRecordingProcessing is returned when attempting to move or alter a recording that is currently being processed.
 	ErrRecordingProcessing = apperror.New(http.StatusConflict, "ERR_RECORDING_PROCESSING", "recording is currently processing and cannot be transferred until finished")
 
+	// ErrUnsupportedDocumentType is returned when uploaded document format is not supported.
+	ErrUnsupportedDocumentType = apperror.New(http.StatusUnsupportedMediaType, ErrCodeUnsupportedDocumentType, "unsupported document type")
+
+	// ErrDocumentExtractionFail is returned when text extraction from a document fails.
+	ErrDocumentExtractionFail = apperror.New(http.StatusUnprocessableEntity, ErrCodeDocumentExtractionFail, "failed to extract text from document")
+
+	// ErrPDFScannedNotSupported is returned when a guest uploads a scanned PDF without selectable text.
+	ErrPDFScannedNotSupported = apperror.New(http.StatusUnprocessableEntity, ErrCodePDFScannedNotSupported, "scanned PDF without selectable text is not supported for guest uploads")
+
+	// ErrDocumentQuotaExceeded is returned when a workspace or guest exceeds document upload limits.
+	ErrDocumentQuotaExceeded = apperror.New(http.StatusTooManyRequests, ErrCodeDocumentQuotaExceeded, "document quota exceeded")
+
 	// ErrInternalServerError is returned when an unexpected system error occurs.
 	ErrInternalServerError = apperror.New(http.StatusInternalServerError, ResponseCodeInternalError, "internal server error")
 )

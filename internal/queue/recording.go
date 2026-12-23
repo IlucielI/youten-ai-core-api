@@ -17,4 +17,10 @@ type RecordingPipelinePayload struct {
 	Stage          string    `json:"stage,omitempty"`           // Pipeline stage
 	Status         string    `json:"status,omitempty"`          // Target recording status
 	Attempt        int       `json:"attempt,omitempty"`         // Retry attempt number
+	ItemType       string    `json:"item_type,omitempty"`       // Item type (RECORDING or DOCUMENT)
+	MimeType       string    `json:"mime_type,omitempty"`       // Document MIME type (e.g. application/pdf)
+	IsGuest        bool      `json:"is_guest,omitempty"`        // Guest upload flag (controls OCR/Vision fallback)
 }
+
+// DocumentExtractionPayload aliases RecordingPipelinePayload so document and recording pipelines share one contract.
+type DocumentExtractionPayload = RecordingPipelinePayload

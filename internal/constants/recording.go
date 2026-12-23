@@ -125,11 +125,18 @@ const (
 	WaitlistStatusRejected = "REJECTED"
 )
 
+// Recording item types.
+const (
+	RecordingItemTypeRecording = "RECORDING"
+	RecordingItemTypeDocument  = "DOCUMENT"
+)
+
 // Recording media source types.
 const (
 	RecordingSourceTypeUpload     = "UPLOAD"
 	RecordingSourceTypeLink       = "LINK"
 	RecordingSourceTypeMeetingBot = "MEETING_BOT"
+	RecordingSourceTypeDocument   = "DOCUMENT"
 )
 
 // Meeting bot providers.
@@ -207,6 +214,14 @@ const DefaultExpiredRecordingsCleanupBatchSize = 100
 // Pipeline error codes.
 const (
 	ErrCodePipelineTimeout = "ERR_PIPELINE_TIMEOUT"
+)
+
+// Document pipeline and validation error codes.
+const (
+	ErrCodeUnsupportedDocumentType = "ERR_UNSUPPORTED_DOCUMENT_TYPE"
+	ErrCodeDocumentExtractionFail  = "ERR_DOCUMENT_EXTRACTION_FAILED"
+	ErrCodePDFScannedNotSupported  = "ERR_PDF_SCANNED_NOT_SUPPORTED"
+	ErrCodeDocumentQuotaExceeded   = "ERR_DOCUMENT_QUOTA_EXCEEDED"
 )
 
 // DefaultMaxLinkImportSizeMB defines the ceiling on imported media from links (2GB = 2048MB).

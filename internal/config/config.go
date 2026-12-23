@@ -93,6 +93,12 @@ type Config struct {
 	DefaultGuestMaxFileSizeMB  int
 	DefaultMaxLinkImportSizeMB int
 
+	// Document Upload & Processing Configuration
+	MaxDocumentSizeMB      int
+	MaxGuestDocumentSizeMB int
+	MaxWorkspaceDocuments  int
+	MaxDocumentOCRPages    int
+
 	// Request Body Limit Configuration
 	MaxRequestBodySize int64
 
@@ -237,6 +243,12 @@ func Load() Config {
 		DefaultMaxFileSizeMB:       getEnvInt("DEFAULT_MAX_FILE_SIZE_MB", 100),
 		DefaultGuestMaxFileSizeMB:  getEnvInt("DEFAULT_GUEST_MAX_FILE_SIZE_MB", 100),
 		DefaultMaxLinkImportSizeMB: getEnvInt("DEFAULT_MAX_LINK_IMPORT_SIZE_MB", 2048),
+
+		// Document Upload & Processing settings
+		MaxDocumentSizeMB:      getEnvInt("MAX_DOCUMENT_SIZE_MB", 20),
+		MaxGuestDocumentSizeMB: getEnvInt("MAX_GUEST_DOCUMENT_SIZE_MB", 5),
+		MaxWorkspaceDocuments:  getEnvInt("MAX_WORKSPACE_DOCUMENTS", 100),
+		MaxDocumentOCRPages:    getEnvInt("MAX_DOCUMENT_OCR_PAGES", 30),
 
 		// Request Body Limit settings (default 2MB)
 		MaxRequestBodySize: int64(getEnvInt("MAX_REQUEST_BODY_SIZE", 2*1024*1024)),

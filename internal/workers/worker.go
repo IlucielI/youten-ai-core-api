@@ -84,6 +84,15 @@ func (w *WorkerServer) RegisterWorker() {
 		WithIdleTimeout(defaultIdleReap),
 	)
 
+	// CPU-bound document extractions: cap at 3 workers alongside media extraction
+	w.subscribe(
+		constants.TopicDocumentExtract,
+		w.HandleDocumentExtract,
+		WithConcurrency(3),
+		WithPrefetch(3),
+		WithIdleTimeout(defaultIdleReap),
+	)
+
 	// Remote media link import (YouTube/Google Drive): I/O bound
 	w.subscribe(
 		constants.TopicRecordingImport,
@@ -296,6 +305,43 @@ func (w *WorkerServer) HandleRecordingExtract(ctx context.Context, msg []byte) b
 		return false
 	}
 	log.Printf("[WORKER] Finished Audio Extraction for recording %s in %s (req_id=%s)", p.RecordingID.String(), time.Since(start).Round(time.Millisecond), p.RequestID)
+	return true
+}
+
+// HandleDocumentExtract handles asynchronous text/OCR extraction for uploaded documents.
+func (w *WorkerServer) HandleDocumentExtract(ctx context.Context, msg []byte) bool {
+	if w.svc == nil {
+		return false
+	}
+	var p queue.RecordingPipelinePayload
+	if err := queue.Parse(msg, &p); err != nil {
+		log.Printf("[WORKER ERROR] failed to parse document extract payload: %v", err)
+		return false
+	}
+	if p.RequestID != "" {
+		ctx = ctxmeta.WithRequestID(ctx, p.RequestID)
+	}
+
+	stageCtx, cancel := context.WithTimeout(ctx, DefaultStageTimeout)
+	defer cancel()
+
+	if w.extractSem != nil {
+		select {
+		case w.extractSem <- struct{}{}:
+			defer func() { <-w.extractSem }()
+		case <-stageCtx.Done():
+			log.Printf("[WORKER ERROR] Document extraction timed out waiting for semaphore slot for recording %s (req_id=%s)", p.RecordingID.String(), p.RequestID)
+			return false
+		}
+	}
+
+	start := time.Now()
+	log.Printf("[WORKER] Started Document Extraction for recording %s (req_id=%s)", p.RecordingID.String(), p.RequestID)
+	if err := w.svc.ProcessDocumentExtraction(stageCtx, p); err != nil {
+		log.Printf("[WORKER ERROR] Document extraction failed for recording %s in %s: %v (req_id=%s)", p.RecordingID.String(), time.Since(start).Round(time.Millisecond), err, p.RequestID)
+		return false
+	}
+	log.Printf("[WORKER] Finished Document Extraction for recording %s in %s (req_id=%s)", p.RecordingID.String(), time.Since(start).Round(time.Millisecond), p.RequestID)
 	return true
 }
 

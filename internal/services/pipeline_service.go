@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -267,6 +269,192 @@ func (s *Service) ProcessExtraction(ctx context.Context, p queue.RecordingPipeli
 	// Dispatching the next stage gates pipeline progression; surface a failure so the
 	// worker nacks and retries extraction (which is local/cheap and idempotent).
 	return s.publishEvent(ctx, constants.TopicRecordingTranscribe, nextPayload)
+}
+
+const maxAttachedDocumentContextRunes = 12000
+
+// ProcessDocumentExtraction downloads an uploaded document from storage, extracts clean text
+// (with OCR/Vision fallback for scanned PDFs on authenticated uploads), persists TranscriptSegment
+// rows, and dispatches summarization and vector indexing.
+func (s *Service) ProcessDocumentExtraction(ctx context.Context, p queue.RecordingPipelinePayload) error {
+	recording, err := s.repo.FindRecordingByID(ctx, p.RecordingID)
+	if err != nil {
+		return fmt.Errorf("failed to find recording: %w", err)
+	}
+
+	if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusExtracting, nil, nil); err != nil {
+		return fmt.Errorf("failed to update recording status: %w", err)
+	}
+	s.publishProgress(recording.ID, models.RecordingStatusExtracting, nil, nil)
+
+	sourceKey := resolveDocumentSourceKey(p, recording)
+	if sourceKey == "" {
+		errMsg := "no source document path available for extraction"
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, errMsg)
+		return errors.New(errMsg)
+	}
+
+	if s.storage == nil {
+		errMsg := "storage provider is not configured"
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, errMsg)
+		return errors.New(errMsg)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "doc-extract-*")
+	if err != nil {
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, fmt.Sprintf("failed to prepare temp dir: %v", err))
+		return fmt.Errorf("failed to prepare temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	localPath, err := s.downloadDocumentToTempDir(ctx, sourceKey, recording.OriginalFilename, tmpDir)
+	if err != nil {
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, fmt.Sprintf("failed to download source document: %v", err))
+		return fmt.Errorf("failed to download source document: %w", err)
+	}
+
+	mimeType := resolveDocumentMimeType(p, recording)
+	isGuest := p.IsGuest || recording.IsGuest
+
+	extracted, err := s.ExtractDocument(ctx, localPath, recording.OriginalFilename, mimeType, isGuest)
+	if err != nil {
+		errCode, errMsg := classifyDocumentExtractionError(err)
+		s.failAndLog(ctx, recording.ID, errCode, errMsg)
+		return err
+	}
+
+	if extracted != nil && extracted.VisionPagesAnalyzed > 0 {
+		visionModel := extracted.VisionModel
+		if visionModel == "" {
+			visionModel = strings.TrimSpace(s.cfg.LLMVisionModel)
+		}
+		if visionModel == "" {
+			visionModel = s.cfg.LLMModel
+		}
+		s.RecordAIUsageAsync(dtos.AIUsageRecordInput{
+			UserID:      recording.UserID,
+			WorkspaceID: recording.WorkspaceID,
+			RecordingID: &recording.ID,
+			ServiceType: constants.AIServiceTypeVision.String(),
+			ModelName:   visionModel,
+			Metadata: map[string]interface{}{
+				"document_pages_analyzed": extracted.VisionPagesAnalyzed,
+			},
+		})
+	}
+
+	if extracted == nil || len(extracted.Sections) == 0 {
+		errMsg := "document contains no extractable text"
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, errMsg)
+		return errors.New(errMsg)
+	}
+
+	if err := s.repo.DeleteTranscriptSegmentsByRecordingID(ctx, recording.ID); err != nil {
+		errMsg := fmt.Sprintf("failed to clean up document segments: %v", err)
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, errMsg)
+		return fmt.Errorf("failed to clean up document segments: %w", err)
+	}
+
+	segments := make([]models.TranscriptSegment, 0, len(extracted.Sections))
+	for i, sec := range extracted.Sections {
+		label := strings.TrimSpace(sec.Label)
+		if label == "" {
+			label = "Document"
+		}
+		segments = append(segments, models.TranscriptSegment{
+			RecordingID:   recording.ID,
+			SpeakerLabel:  label,
+			SpeakerName:   label,
+			StartTime:     0,
+			EndTime:       0,
+			Text:          sec.Text,
+			WordsData:     json.RawMessage("[]"),
+			SequenceOrder: i + 1,
+		})
+	}
+
+	if err := s.repo.SaveTranscriptSegments(ctx, segments); err != nil {
+		errMsg := fmt.Sprintf("failed to save extracted document segments: %v", err)
+		s.failAndLog(ctx, recording.ID, constants.ErrCodeDocumentExtractionFail, errMsg)
+		return fmt.Errorf("failed to save extracted document segments: %w", err)
+	}
+
+	if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusSummarizing, nil, nil); err != nil {
+		return fmt.Errorf("failed to update recording status to summarizing: %w", err)
+	}
+	s.publishProgress(recording.ID, models.RecordingStatusSummarizing, nil, nil)
+
+	nextPayload := p
+	nextPayload.ItemType = constants.RecordingItemTypeDocument
+	nextPayload.Stage = models.RecordingStatusSummarizing
+	for _, topic := range []string{
+		constants.TopicRecordingSummarize,
+		constants.TopicRecordingIndex,
+	} {
+		if pubErr := s.publishEvent(ctx, topic, nextPayload); pubErr != nil {
+			return pubErr
+		}
+	}
+	return nil
+}
+
+func resolveDocumentSourceKey(p queue.RecordingPipelinePayload, recording *models.Recording) string {
+	if strings.TrimSpace(p.SourcePath) != "" {
+		return strings.TrimSpace(p.SourcePath)
+	}
+	if recording != nil && recording.SourceMediaURL != nil && strings.TrimSpace(*recording.SourceMediaURL) != "" {
+		return strings.TrimSpace(*recording.SourceMediaURL)
+	}
+	if recording != nil && recording.AudioURL != nil && strings.TrimSpace(*recording.AudioURL) != "" {
+		return strings.TrimSpace(*recording.AudioURL)
+	}
+	return ""
+}
+
+func resolveDocumentMimeType(p queue.RecordingPipelinePayload, recording *models.Recording) string {
+	if strings.TrimSpace(p.MimeType) != "" {
+		return strings.TrimSpace(p.MimeType)
+	}
+	if recording != nil && recording.MimeType != nil {
+		return strings.TrimSpace(*recording.MimeType)
+	}
+	return ""
+}
+
+func classifyDocumentExtractionError(err error) (string, string) {
+	if errors.Is(err, constants.ErrPDFScannedNotSupported) {
+		return constants.ErrCodePDFScannedNotSupported, constants.ErrPDFScannedNotSupported.Message
+	}
+	if errors.Is(err, constants.ErrUnsupportedDocumentType) {
+		return constants.ErrCodeUnsupportedDocumentType, constants.ErrUnsupportedDocumentType.Message
+	}
+	return constants.ErrCodeDocumentExtractionFail, fmt.Sprintf("document extraction failed: %v", err)
+}
+
+func (s *Service) downloadDocumentToTempDir(ctx context.Context, sourceKey, originalFilename, tmpDir string) (string, error) {
+	reader, err := s.storage.Download(ctx, s.cfg.S3BucketName, sourceKey)
+	if err != nil {
+		return "", err
+	}
+	defer reader.Close()
+
+	ext := strings.ToLower(filepath.Ext(originalFilename))
+	if ext == "" {
+		ext = strings.ToLower(filepath.Ext(sourceKey))
+	}
+	localPath := filepath.Join(tmpDir, "source"+ext)
+	outFile, err := os.Create(localPath)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(outFile, reader); err != nil {
+		_ = outFile.Close()
+		return "", err
+	}
+	if err := outFile.Close(); err != nil {
+		return "", err
+	}
+	return localPath, nil
 }
 
 // defaultASRPromptVocabularyID provides a curated technical, corporate, and software engineering lexicon in Indonesian
@@ -620,15 +808,13 @@ func (s *Service) ProcessSummarization(ctx context.Context, p queue.RecordingPip
 	// Build prompt from transcript segments or visual keyframes fallback for silent videos
 	var transcriptBody string
 	if len(segments) > 0 {
-		var sb strings.Builder
-		for _, seg := range segments {
-			startStr := FormatTimestamp(seg.StartTime)
-			endStr := FormatTimestamp(seg.EndTime)
-			sb.WriteString(fmt.Sprintf("[%s - %s] %s: %s\n", startStr, endStr, seg.SpeakerName, seg.Text))
-		}
-		transcriptBody = sb.String()
+		transcriptBody = formatSegmentsForSummary(recording.ItemType, segments)
 	} else {
 		transcriptBody = buildVisualTranscriptFallback(keyframes)
+	}
+
+	if recording.ItemType == constants.RecordingItemTypeRecording {
+		transcriptBody = s.appendAttachedDocumentContext(ctx, recording.ID, transcriptBody)
 	}
 
 	systemPrompt, err := templates.DefaultSummarySystemPrompt()
@@ -1048,11 +1234,17 @@ func (s *Service) CheckAndCompleteRecording(ctx context.Context, recordingID uui
 
 	// Create user notification if tied to registered user
 	if recording.UserID != nil {
+		notifTitle := "Recording Processed"
+		notifMsg := fmt.Sprintf("Your recording '%s' has been transcribed and summarized successfully.", recording.Title)
+		if recording.ItemType == constants.RecordingItemTypeDocument {
+			notifTitle = "Document Processed"
+			notifMsg = fmt.Sprintf("Your document '%s' has been extracted and summarized successfully.", recording.Title)
+		}
 		notif := models.Notification{
 			UserID:      recording.UserID,
 			RecordingID: &recordingID,
-			Title:       "Recording Processed",
-			Message:     fmt.Sprintf("Your recording '%s' has been transcribed and summarized successfully.", recording.Title),
+			Title:       notifTitle,
+			Message:     notifMsg,
 			Type:        constants.NotificationTypeRecordingCompleted,
 			IsRead:      false,
 		}
@@ -1107,9 +1299,18 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 		RecordingID: recording.ID,
 		Template:    recording.SelectedTemplate,
 		Language:    recording.OutputLanguage,
+		ItemType:    recording.ItemType,
+		IsGuest:     recording.IsGuest,
 	}
 	if recording.SourceMediaURL != nil && *recording.SourceMediaURL != "" {
 		p.SourcePath = *recording.SourceMediaURL
+	}
+	if recording.MimeType != nil && *recording.MimeType != "" {
+		p.MimeType = *recording.MimeType
+	}
+
+	if recording.ItemType == constants.RecordingItemTypeDocument {
+		return s.resumeDocumentPipeline(ctx, recording, p, segments, summary, chunks)
 	}
 
 	// 1. If audio not yet extracted
@@ -1194,6 +1395,124 @@ func (s *Service) ResumeRecordingPipeline(ctx context.Context, recording *models
 		}
 	}
 
+	return &p, nil
+}
+
+func formatSegmentsForSummary(itemType string, segments []models.TranscriptSegment) string {
+	var sb strings.Builder
+	isDocument := itemType == constants.RecordingItemTypeDocument
+	for _, seg := range segments {
+		if isDocument {
+			label := strings.TrimSpace(seg.SpeakerName)
+			if label == "" {
+				label = strings.TrimSpace(seg.SpeakerLabel)
+			}
+			if label != "" {
+				sb.WriteString(fmt.Sprintf("[%s]\n%s\n\n", label, seg.Text))
+			} else {
+				sb.WriteString(seg.Text)
+				sb.WriteString("\n\n")
+			}
+			continue
+		}
+		startStr := FormatTimestamp(seg.StartTime)
+		endStr := FormatTimestamp(seg.EndTime)
+		sb.WriteString(fmt.Sprintf("[%s - %s] %s: %s\n", startStr, endStr, seg.SpeakerName, seg.Text))
+	}
+	return sb.String()
+}
+
+func (s *Service) appendAttachedDocumentContext(ctx context.Context, recordingID uuid.UUID, transcriptBody string) string {
+	if s.repo == nil {
+		return transcriptBody
+	}
+	attachedDocs, err := s.repo.ListAttachedDocumentTexts(ctx, recordingID)
+	if err != nil {
+		log.Printf("[PIPELINE WARN] recording %s: failed to load attached document texts: %v", recordingID.String(), err)
+		return transcriptBody
+	}
+	if len(attachedDocs) == 0 {
+		return transcriptBody
+	}
+
+	var sb strings.Builder
+	sb.WriteString(transcriptBody)
+	sb.WriteString("\n---\nSupplementary Reference Documents:\n")
+
+	remainingBudget := maxAttachedDocumentContextRunes
+	for _, doc := range attachedDocs {
+		if remainingBudget <= 0 {
+			break
+		}
+		cleanText := strings.TrimSpace(doc.Text)
+		if cleanText == "" {
+			continue
+		}
+		title := strings.TrimSpace(doc.Title)
+		if title == "" {
+			title = "Attached Document"
+		}
+
+		header := fmt.Sprintf("\n[Document: %s]\n", title)
+		sb.WriteString(header)
+
+		runes := []rune(cleanText)
+		if len(runes) > remainingBudget {
+			sb.WriteString(string(runes[:remainingBudget]))
+			sb.WriteString("\n... [truncated]\n")
+			break
+		}
+		sb.WriteString(cleanText)
+		sb.WriteString("\n")
+		remainingBudget -= len(runes)
+	}
+
+	return sb.String()
+}
+
+func (s *Service) resumeDocumentPipeline(
+	ctx context.Context,
+	recording *models.Recording,
+	p queue.RecordingPipelinePayload,
+	segments []models.TranscriptSegment,
+	summary *models.Summary,
+	chunks []models.TranscriptChunk,
+) (*queue.RecordingPipelinePayload, error) {
+	if len(segments) == 0 {
+		p.Stage = models.RecordingStatusExtracting
+		p.Status = models.RecordingStatusQueued
+		if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusQueued, nil, nil); err != nil {
+			return nil, fmt.Errorf("failed to update document status to queued: %w", err)
+		}
+		s.publishProgress(recording.ID, models.RecordingStatusQueued, nil, nil)
+		if err := s.publishEvent(ctx, constants.TopicDocumentExtract, p); err != nil {
+			log.Printf("[PIPELINE ERROR] recording %s: %v", recording.ID.String(), err)
+		}
+		return &p, nil
+	}
+
+	p.Stage = models.RecordingStatusSummarizing
+	p.Status = models.RecordingStatusSummarizing
+	if err := s.repo.UpdateRecordingStatus(ctx, recording.ID, models.RecordingStatusSummarizing, nil, nil); err != nil {
+		return nil, fmt.Errorf("failed to update document status to summarizing: %w", err)
+	}
+	s.publishProgress(recording.ID, models.RecordingStatusSummarizing, nil, nil)
+
+	if summary == nil {
+		if err := s.publishEvent(ctx, constants.TopicRecordingSummarize, p); err != nil {
+			log.Printf("[PIPELINE ERROR] recording %s: %v", recording.ID.String(), err)
+		}
+	}
+	if len(chunks) == 0 {
+		if err := s.publishEvent(ctx, constants.TopicRecordingIndex, p); err != nil {
+			log.Printf("[PIPELINE ERROR] recording %s: %v", recording.ID.String(), err)
+		}
+	}
+	if summary != nil && len(chunks) > 0 {
+		if _, err := s.CheckAndCompleteRecording(ctx, recording.ID); err != nil {
+			log.Printf("[PIPELINE WARN] recording %s: failed to complete document on resume: %v", recording.ID.String(), err)
+		}
+	}
 	return &p, nil
 }
 

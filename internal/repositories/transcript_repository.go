@@ -381,5 +381,60 @@ func (r *Repositories) AggregateWorkspaceSpeakers(ctx context.Context, userID uu
 	return stats, nil
 }
 
+// AttachedDocumentText holds the aggregated extracted text of a supporting document attached to a recording.
+type AttachedDocumentText struct {
+	DocumentID uuid.UUID
+	Title      string
+	Text       string
+}
+
+// ListAttachedDocumentTexts retrieves extracted text for all non-deleted documents attached to a recording,
+// ordered by attachment creation and segment sequence order.
+func (r *Repositories) ListAttachedDocumentTexts(ctx context.Context, recordingID uuid.UUID) ([]AttachedDocumentText, error) {
+	type row struct {
+		DocumentID uuid.UUID `gorm:"column:document_id"`
+		Title      string    `gorm:"column:title"`
+		Text       string    `gorm:"column:text"`
+	}
+	var rows []row
+	err := r.db.WithContext(ctx).
+		Table("recording_attachments AS ra").
+		Select("ra.document_id, doc.title, ts.text").
+		Joins("JOIN recordings AS doc ON doc.id = ra.document_id AND doc.deleted_at IS NULL").
+		Joins("JOIN transcript_segments AS ts ON ts.recording_id = ra.document_id").
+		Where("ra.recording_id = ?", recordingID).
+		Order("ra.created_at ASC, ts.sequence_order ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	result := make([]AttachedDocumentText, 0)
+	indexByDoc := make(map[uuid.UUID]int)
+	for _, row := range rows {
+		idx, exists := indexByDoc[row.DocumentID]
+		if !exists {
+			indexByDoc[row.DocumentID] = len(result)
+			result = append(result, AttachedDocumentText{
+				DocumentID: row.DocumentID,
+				Title:      row.Title,
+				Text:       row.Text,
+			})
+			continue
+		}
+		if row.Text == "" {
+			continue
+		}
+		if result[idx].Text != "" {
+			result[idx].Text += "\n\n"
+		}
+		result[idx].Text += row.Text
+	}
+	return result, nil
+}
+
 
 

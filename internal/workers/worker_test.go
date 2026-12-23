@@ -59,6 +59,7 @@ func TestWorkerServer_RegisterWorker(t *testing.T) {
 	expectedTopics := []string{
 		constants.TopicRecordingUploaded,
 		constants.TopicRecordingExtract,
+		constants.TopicDocumentExtract,
 		constants.TopicRecordingImport,
 		constants.TopicRecordingTranscribe,
 		constants.TopicRecordingVisual,
@@ -90,6 +91,9 @@ func TestWorkerServer_Handlers_NilServiceOrBadJSON(t *testing.T) {
 	if server.HandleRecordingExtract(ctx, goodJSON) {
 		t.Error("expected false when svc is nil")
 	}
+	if server.HandleDocumentExtract(ctx, goodJSON) {
+		t.Error("expected false when svc is nil")
+	}
 	if server.HandleRecordingTranscribe(ctx, goodJSON) {
 		t.Error("expected false when svc is nil")
 	}
@@ -117,6 +121,9 @@ func TestWorkerServer_Handlers_NilServiceOrBadJSON(t *testing.T) {
 		t.Error("expected false on bad json")
 	}
 	if server.HandleRecordingExtract(ctx, badJSON) {
+		t.Error("expected false on bad json")
+	}
+	if server.HandleDocumentExtract(ctx, badJSON) {
 		t.Error("expected false on bad json")
 	}
 	if server.HandleRecordingTranscribe(ctx, badJSON) {
@@ -180,6 +187,9 @@ func TestWorkerServer_ExtractSemaphore_RespectsCap(t *testing.T) {
 
 	badJSON := []byte("invalid json")
 	if server.HandleRecordingExtract(ctx, badJSON) {
+		t.Error("expected false on bad json")
+	}
+	if server.HandleDocumentExtract(ctx, badJSON) {
 		t.Error("expected false on bad json")
 	}
 }

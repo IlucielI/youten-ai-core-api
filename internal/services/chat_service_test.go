@@ -215,9 +215,13 @@ func TestService_InitiateRecordingChatStream_Success_WithCitations(t *testing.T)
 		WithArgs(recID, 1).
 		WillReturnError(gorm.ErrRecordNotFound)
 
-	// Vector nearest-neighbor search returns 1 chunk
+	// Attachment check returns none, then vector nearest-neighbor search returns 1 chunk
+	mock.ExpectQuery(`SELECT .* FROM "recording_attachments" JOIN recordings`).
+		WithArgs(recID).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "document_id", "created_at"}))
+
 	chunkID := uuid.New()
-	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id = \$1.*`).
+	mock.ExpectQuery(`SELECT .* FROM "transcript_chunks" WHERE recording_id IN \(\$1\).*`).
 		WithArgs(recID, sqlmock.AnyArg(), 5).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "recording_id", "chunk_index", "content", "start_time", "end_time"}).
 			AddRow(chunkID, recID, 0, "Discussion on Q3 revenue targets.", 15.0, 45.0))

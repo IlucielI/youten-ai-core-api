@@ -1507,8 +1507,14 @@ func TestControllers_Login_WithAnonTokenHeader(t *testing.T) {
 	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE \(ownership_token IN \(\$1,\$2\) AND is_guest = TRUE\) AND "recordings"\."deleted_at" IS NULL`).
 		WithArgs(anonTokenStr, anonSessionID.String()).
 		WillReturnRows(recRows)
-	mock.ExpectExec(`UPDATE "recordings" SET "is_guest"=\$1,"user_id"=\$2,"updated_at"=\$3 WHERE id IN \(\$4\)`).
-		WithArgs(false, userID, sqlmock.AnyArg(), recordingID).
+	mock.ExpectQuery(`SELECT "document_id" FROM "recording_attachments" WHERE recording_id IN \(\$1\)`).
+		WithArgs(recordingID).
+		WillReturnRows(sqlmock.NewRows([]string{"document_id"}))
+	mock.ExpectQuery(`SELECT \* FROM "workspaces" WHERE \(owner_user_id = \$1 AND type = \$2\) AND "workspaces"\."deleted_at" IS NULL.*LIMIT \$3`).
+		WithArgs(userID, constants.WorkspaceTypePersonal, 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectExec(`UPDATE "recordings" SET "expires_at"=\$1,"is_guest"=\$2,"user_id"=\$3,"updated_at"=\$4 WHERE \(id IN \(\$5\) AND is_guest = TRUE\)`).
+		WithArgs(nil, false, userID, sqlmock.AnyArg(), recordingID).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 

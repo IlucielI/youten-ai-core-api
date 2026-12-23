@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/models"
@@ -88,8 +89,9 @@ func (r *Repositories) UpdateRecordingStatus(ctx context.Context, id uuid.UUID, 
 // ClaimRecordingToUser binds a guest recording session to a registered user account after verifying ownership token.
 func (r *Repositories) ClaimRecordingToUser(ctx context.Context, id uuid.UUID, ownershipToken string, userID uuid.UUID) error {
 	updates := map[string]interface{}{
-		"user_id":  userID,
-		"is_guest": false,
+		"user_id":    userID,
+		"is_guest":   false,
+		"expires_at": nil,
 	}
 	if wsID, ok := ctxmeta.GetWorkspaceID(ctx); ok && wsID != uuid.Nil {
 		updates["workspace_id"] = wsID
@@ -106,7 +108,8 @@ func (r *Repositories) ClaimRecordingToUser(ctx context.Context, id uuid.UUID, o
 	return nil
 }
 
-// ClaimRecordingsByTokens binds multiple unclaimed guest recording sessions to a registered user account.
+// ClaimRecordingsByTokens binds multiple unclaimed guest recording sessions and their attached guest documents
+// to a registered user account, bypassing workspace document quotas and clearing guest expiration.
 func (r *Repositories) ClaimRecordingsByTokens(ctx context.Context, tokens []string, userID uuid.UUID) ([]uuid.UUID, error) {
 	if len(tokens) == 0 {
 		return []uuid.UUID{}, nil
@@ -121,18 +124,45 @@ func (r *Repositories) ClaimRecordingsByTokens(ctx context.Context, tokens []str
 		if len(recs) == 0 {
 			return nil
 		}
+
+		seen := make(map[uuid.UUID]bool, len(recs))
 		for _, rec := range recs {
-			claimedIDs = append(claimedIDs, rec.ID)
+			if !seen[rec.ID] {
+				seen[rec.ID] = true
+				claimedIDs = append(claimedIDs, rec.ID)
+			}
 		}
+
+		// Also claim any attached guest documents linked via recording_attachments.
+		var attachedDocIDs []uuid.UUID
+		if err := tx.Model(&models.RecordingAttachment{}).
+			Where("recording_id IN (?)", claimedIDs).
+			Pluck("document_id", &attachedDocIDs).Error; err != nil {
+			return err
+		}
+		for _, docID := range attachedDocIDs {
+			if !seen[docID] {
+				seen[docID] = true
+				claimedIDs = append(claimedIDs, docID)
+			}
+		}
+
 		updates := map[string]interface{}{
-			"user_id":  userID,
-			"is_guest": false,
+			"user_id":    userID,
+			"is_guest":   false,
+			"expires_at": nil,
 		}
 		if wsID, ok := ctxmeta.GetWorkspaceID(ctx); ok && wsID != uuid.Nil {
 			updates["workspace_id"] = wsID
+		} else {
+			var personalWS models.Workspace
+			if wsErr := tx.Where("owner_user_id = ? AND type = ?", userID, constants.WorkspaceTypePersonal).First(&personalWS).Error; wsErr == nil && personalWS.ID != uuid.Nil {
+				updates["workspace_id"] = personalWS.ID
+			}
 		}
+
 		return tx.Model(&models.Recording{}).
-			Where("id IN (?)", claimedIDs).
+			Where("id IN (?) AND is_guest = TRUE", claimedIDs).
 			Updates(updates).Error
 	})
 	if err != nil {
@@ -161,6 +191,7 @@ type RecordingFilter struct {
 	Search           string
 	Status           string
 	Template         string
+	ItemType         string
 	WorkspaceID      *uuid.UUID
 	FolderID         *uuid.UUID
 	UnassignedFolder bool
@@ -179,6 +210,9 @@ func (f RecordingFilter) scope(db *gorm.DB) *gorm.DB {
 	}
 	if f.Template != "" {
 		db = db.Where("selected_template = ?", f.Template)
+	}
+	if f.ItemType != "" {
+		db = db.Where("item_type = ?", f.ItemType)
 	}
 	if f.WorkspaceID != nil && *f.WorkspaceID != uuid.Nil {
 		db = db.Where("(workspace_id = ? OR workspace_id IS NULL)", *f.WorkspaceID)
@@ -452,5 +486,68 @@ func (r *Repositories) ListDLQRecordings(ctx context.Context, stuckThreshold tim
 	}
 
 	return recordings, total, failedCount, stuckCount, nil
+}
+
+// CountWorkspaceDocuments counts non-deleted document items belonging to a workspace.
+func (r *Repositories) CountWorkspaceDocuments(ctx context.Context, workspaceID uuid.UUID) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).
+		Model(&models.Recording{}).
+		Where("workspace_id = ? AND item_type = ?", workspaceID, constants.RecordingItemTypeDocument).
+		Count(&count).Error
+	return count, err
+}
+
+// CreateRecordingAttachment links a document item to a parent recording (idempotent on duplicate link).
+func (r *Repositories) CreateRecordingAttachment(ctx context.Context, recordingID, documentID uuid.UUID) error {
+	att := &models.RecordingAttachment{
+		ID:          uuid.New(),
+		RecordingID: recordingID,
+		DocumentID:  documentID,
+		CreatedAt:   time.Now().UTC(),
+	}
+	return r.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "recording_id"}, {Name: "document_id"}},
+			DoNothing: true,
+		}).
+		Create(att).Error
+}
+
+// DeleteRecordingAttachment removes the attachment link between a recording and a document.
+func (r *Repositories) DeleteRecordingAttachment(ctx context.Context, recordingID, documentID uuid.UUID) error {
+	res := r.db.WithContext(ctx).
+		Where("recording_id = ? AND document_id = ?", recordingID, documentID).
+		Delete(&models.RecordingAttachment{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// ListRecordingAttachments retrieves all active document attachments for a recording, preloading the Document record.
+func (r *Repositories) ListRecordingAttachments(ctx context.Context, recordingID uuid.UUID) ([]models.RecordingAttachment, error) {
+	var attachments []models.RecordingAttachment
+	err := r.db.WithContext(ctx).
+		Joins("JOIN recordings ON recordings.id = recording_attachments.document_id AND recordings.deleted_at IS NULL").
+		Preload("Document").
+		Where("recording_attachments.recording_id = ?", recordingID).
+		Order("recording_attachments.created_at ASC").
+		Find(&attachments).Error
+	return attachments, err
+}
+
+// CountRecordingAttachments counts active document attachments linked to a recording.
+func (r *Repositories) CountRecordingAttachments(ctx context.Context, recordingID uuid.UUID) (int64, error) {
+	var count int64
+	err := r.db.WithContext(ctx).
+		Model(&models.RecordingAttachment{}).
+		Joins("JOIN recordings ON recordings.id = recording_attachments.document_id AND recordings.deleted_at IS NULL").
+		Where("recording_attachments.recording_id = ?", recordingID).
+		Count(&count).Error
+	return count, err
 }
 

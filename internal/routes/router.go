@@ -116,7 +116,7 @@ func NewRouter(cfg config.Config, ctrls *controllers.Controllers, authValidator 
 		middlewares.CORS(corsCfg),
 		middlewares.RateLimit(cfg.RateLimiterLimit, cfg.RateLimiterBurst, cfg.RateLimiterEnabled),
 		middlewares.ClientMeta(),
-		middlewares.BodyLimit(cfg.MaxRequestBodySize),
+		middlewares.BodyLimit(cfg.MaxRequestBodySize, int64(cfg.MaxDocumentSizeMB+2)*1024*1024),
 		middlewares.MaintenanceMode(func(ctx context.Context) bool {
 			if ctrls != nil && ctrls.Service() != nil {
 				return ctrls.Service().IsMaintenanceMode(ctx)

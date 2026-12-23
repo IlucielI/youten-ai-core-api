@@ -83,7 +83,7 @@ func TestGetAuthURL(t *testing.T) {
 		RedirectURI: "https://youten.ai/callback",
 	})
 
-	url := adapter.GetAuthURL("csrf-state-1234")
+	url := adapter.GetAuthURL("csrf-state-1234", "alice@youten.ai")
 	if !strings.Contains(url, "client_id=test-client-id") {
 		t.Errorf("expected client_id in URL, got %s", url)
 	}
@@ -92,6 +92,12 @@ func TestGetAuthURL(t *testing.T) {
 	}
 	if !strings.Contains(url, "calendar.events.readonly") {
 		t.Errorf("expected readonly scope in URL, got %s", url)
+	}
+	if !strings.Contains(url, "include_granted_scopes=true") {
+		t.Errorf("expected include_granted_scopes=true in URL, got %s", url)
+	}
+	if !strings.Contains(url, "login_hint=alice%40youten.ai") {
+		t.Errorf("expected login_hint in URL, got %s", url)
 	}
 }
 

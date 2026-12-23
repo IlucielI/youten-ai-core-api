@@ -233,6 +233,68 @@ func (c *Controllers) ChangePassword(ctx *gin.Context) {
 	c.respondEmpty(ctx, "Password changed successfully")
 }
 
+// SetPassword sets an initial password for an OAuth-only user account.
+func (c *Controllers) SetPassword(ctx *gin.Context) {
+	userID, ok := ctxmeta.GetAuthUserID(ctx.Request.Context())
+	if !ok || userID == uuid.Nil {
+		c.wrapError(ctx, constants.ErrUnauthorized)
+		return
+	}
+
+	var req dtos.SetPasswordRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid request payload"))
+		return
+	}
+
+	if err := validations.ValidateSetPasswordRequest(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
+		return
+	}
+
+	if err := c.svc.SetPassword(ctx.Request.Context(), userID, &req); err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondEmpty(ctx, "Password set successfully")
+}
+
+// GoogleLoginURL returns the Google OAuth 2.0 authorization URL and CSRF state for sign-in.
+func (c *Controllers) GoogleLoginURL(ctx *gin.Context) {
+	resp, err := c.svc.GetGoogleLoginAuthURL(ctx.Request.Context())
+	if err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondOK(ctx, "Google OAuth URL generated successfully", resp)
+}
+
+// GoogleLoginCallback exchanges a Google OAuth authorization code and issues session tokens.
+func (c *Controllers) GoogleLoginCallback(ctx *gin.Context) {
+	var req dtos.GoogleAuthCallbackRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage("invalid request payload"))
+		return
+	}
+
+	req.AnonToken = extractAnonToken(ctx, req.AnonToken)
+
+	if err := validations.ValidateGoogleAuthCallbackRequest(&req); err != nil {
+		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
+		return
+	}
+
+	authResp, err := c.svc.GoogleLoginCallback(ctx.Request.Context(), &req)
+	if err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.respondOK(ctx, "Google login successful", authResp)
+}
+
 // AnonToken handles scoped anonymous session token generation for client apps via HTTP Basic Authentication.
 func (c *Controllers) AnonToken(ctx *gin.Context) {
 	clientID, clientSecret, ok := ctx.Request.BasicAuth()

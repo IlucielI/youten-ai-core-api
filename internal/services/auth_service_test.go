@@ -2,7 +2,11 @@ package services_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +20,8 @@ import (
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/models"
+	"code-base-golang/internal/pkg/apperror"
+	"code-base-golang/internal/pkg/crypto"
 	"code-base-golang/internal/pkg/hasher"
 	"code-base-golang/internal/pkg/jwt"
 	"code-base-golang/internal/repositories"
@@ -2349,5 +2355,338 @@ func TestResolveMaxFileSizeMB(t *testing.T) {
 			t.Errorf("expected %d, got %d", constants.DefaultMaxFileSizeMB, res)
 		}
 	})
+}
+
+func setupGoogleOAuthServiceMock(t *testing.T) (*services.Service, sqlmock.Sqlmock, func()) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to open sqlmock: %v", err)
+	}
+
+	gormDB, err := gorm.Open(gormPostgres.New(gormPostgres.Config{
+		Conn: sqlDB,
+	}), &gorm.Config{})
+	if err != nil {
+		sqlDB.Close()
+		t.Fatalf("failed to initialize gorm: %v", err)
+	}
+
+	repo := repositories.New(gormDB)
+	cfg := config.Config{
+		AppName:                     "youten-test",
+		JWTSecret:                   "test-jwt-secret-key-1234567890",
+		JWTAccessExpiration:         15 * time.Minute,
+		JWTRefreshExpiration:        7 * 24 * time.Hour,
+		GoogleOAuthClientID:         "google-client-id",
+		GoogleOAuthClientSecret:     "google-client-secret",
+		GoogleOAuthLoginRedirectURI: "http://localhost:3000/auth/google/callback",
+		CalendarTokenEncryptionKey:  "test-calendar-secret-encryption-key-32b",
+	}
+	svc := services.New(cfg, repo, nil)
+	return svc, mock, func() { sqlDB.Close() }
+}
+
+func mockGoogleOAuthServer(t *testing.T, info map[string]interface{}) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/token") {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"access_token": "google-access-token",
+				"token_type":   "Bearer",
+			})
+			return
+		}
+		if strings.Contains(r.URL.Path, "/userinfo") {
+			_ = json.NewEncoder(w).Encode(info)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+}
+
+type rewriteHostTransport struct {
+	targetURL string
+}
+
+func (rt *rewriteHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	newURL := rt.targetURL + req.URL.Path
+	if req.URL.RawQuery != "" {
+		newURL += "?" + req.URL.RawQuery
+	}
+	newReq, err := http.NewRequestWithContext(req.Context(), req.Method, newURL, req.Body)
+	if err != nil {
+		return nil, err
+	}
+	newReq.Header = req.Header
+	return http.DefaultTransport.RoundTrip(newReq)
+}
+
+func TestService_GetGoogleLoginAuthURL(t *testing.T) {
+	svc, _, cleanup := setupGoogleOAuthServiceMock(t)
+	defer cleanup()
+
+	res, err := svc.GetGoogleLoginAuthURL(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(res.AuthURL, "client_id=google-client-id") {
+		t.Errorf("expected client_id in AuthURL, got %s", res.AuthURL)
+	}
+	if !strings.Contains(res.AuthURL, "prompt=select_account") {
+		t.Errorf("expected prompt=select_account in AuthURL, got %s", res.AuthURL)
+	}
+	if !strings.Contains(res.AuthURL, "scope=openid+email+profile") {
+		t.Errorf("expected openid email profile scope in AuthURL, got %s", res.AuthURL)
+	}
+
+	decrypted, decErr := crypto.Decrypt(res.State, "test-calendar-secret-encryption-key-32b")
+	if decErr != nil || !strings.HasPrefix(decrypted, "google_login:") {
+		t.Errorf("unexpected decrypted state: %q, err=%v", decrypted, decErr)
+	}
+}
+
+func TestService_GoogleLoginCallback_NewUser(t *testing.T) {
+	svc, mock, cleanup := setupGoogleOAuthServiceMock(t)
+	defer cleanup()
+
+	server := mockGoogleOAuthServer(t, map[string]interface{}{
+		"id":             "sub-123",
+		"email":          "newgoogle@example.com",
+		"verified_email": true,
+		"name":           "Google User",
+	})
+	defer server.Close()
+	svc.SetGoogleOAuthHTTPClient(&http.Client{Transport: &rewriteHostTransport{targetURL: server.URL}})
+
+	urlResp, err := svc.GetGoogleLoginAuthURL(context.Background())
+	if err != nil {
+		t.Fatalf("failed to generate state: %v", err)
+	}
+
+	// 1. FindUserByGoogleSub -> not found
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE \(google_sub = \$1 AND deleted_at IS NULL\)`).
+		WithArgs("sub-123", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	// 2. FindUserByEmail -> not found
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE \(email = \$1 AND deleted_at IS NULL\)`).
+		WithArgs("newgoogle@example.com", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	// 3. FindDefaultUserRole
+	roleID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "user_roles"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "code", "name"}).AddRow(roleID, "FREE", "Free Member"))
+	// 4. CreateUser
+	userID := uuid.New()
+	now := time.Now()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(userID, now, now))
+	mock.ExpectCommit()
+	// 5. CreateAuthToken (refresh token)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "auth_tokens"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), now, now))
+	mock.ExpectCommit()
+
+	resp, err := svc.GoogleLoginCallback(context.Background(), &dtos.GoogleAuthCallbackRequest{
+		Code:  "valid-code",
+		State: urlResp.State,
+	})
+	if err != nil {
+		t.Fatalf("expected success, got %v", err)
+	}
+	if resp.AccessToken == "" || resp.RefreshToken == "" {
+		t.Errorf("expected non-empty tokens")
+	}
+	if resp.User.HasPassword {
+		t.Errorf("expected HasPassword=false for new Google user")
+	}
+	if !resp.User.GoogleLinked || !resp.User.EmailVerified {
+		t.Errorf("expected GoogleLinked=true and EmailVerified=true, got %+v", resp.User)
+	}
+}
+
+func TestService_GoogleLoginCallback_ExistingUserAutoLink(t *testing.T) {
+	svc, mock, cleanup := setupGoogleOAuthServiceMock(t)
+	defer cleanup()
+
+	server := mockGoogleOAuthServer(t, map[string]interface{}{
+		"id":             "sub-999",
+		"email":          "existing@example.com",
+		"verified_email": true,
+		"name":           "Existing User",
+	})
+	defer server.Close()
+	svc.SetGoogleOAuthHTTPClient(&http.Client{Transport: &rewriteHostTransport{targetURL: server.URL}})
+
+	urlResp, err := svc.GetGoogleLoginAuthURL(context.Background())
+	if err != nil {
+		t.Fatalf("failed to generate state: %v", err)
+	}
+
+	userID := uuid.New()
+	now := time.Now()
+	// 1. FindUserByGoogleSub -> not found
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE \(google_sub = \$1 AND deleted_at IS NULL\)`).
+		WithArgs("sub-999", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	// 2. FindUserByEmail -> found pending user without google_sub
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE \(email = \$1 AND deleted_at IS NULL\)`).
+		WithArgs("existing@example.com", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "password_hash", "full_name", "status", "email_verified"}).
+			AddRow(userID, "existing@example.com", "hashed-pw", "Existing User", models.UserStatusPending, false))
+	// 3. UpdateUserGoogleSub
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "users" SET "google_sub"=\$1`).
+		WithArgs("sub-999", sqlmock.AnyArg(), userID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	// 4. MarkEmailVerified
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "users" SET "email_verified"=\$1,"status"=\$2`).
+		WithArgs(true, models.UserStatusActive, sqlmock.AnyArg(), userID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	// 5. CreateAuthToken
+	mock.ExpectBegin()
+	mock.ExpectQuery(`INSERT INTO "auth_tokens"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(uuid.New(), now, now))
+	mock.ExpectCommit()
+
+	resp, err := svc.GoogleLoginCallback(context.Background(), &dtos.GoogleAuthCallbackRequest{
+		Code:  "valid-code",
+		State: urlResp.State,
+	})
+	if err != nil {
+		t.Fatalf("expected success, got %v", err)
+	}
+	if !resp.User.GoogleLinked || !resp.User.HasPassword || !resp.User.EmailVerified {
+		t.Errorf("expected GoogleLinked=true, HasPassword=true, EmailVerified=true, got %+v", resp.User)
+	}
+}
+
+func TestService_GoogleLoginCallback_UnverifiedEmail(t *testing.T) {
+	svc, _, cleanup := setupGoogleOAuthServiceMock(t)
+	defer cleanup()
+
+	server := mockGoogleOAuthServer(t, map[string]interface{}{
+		"id":             "sub-unverified",
+		"email":          "unverified@example.com",
+		"verified_email": false,
+		"name":           "Unverified",
+	})
+	defer server.Close()
+	svc.SetGoogleOAuthHTTPClient(&http.Client{Transport: &rewriteHostTransport{targetURL: server.URL}})
+
+	urlResp, err := svc.GetGoogleLoginAuthURL(context.Background())
+	if err != nil {
+		t.Fatalf("failed to generate state: %v", err)
+	}
+
+	_, err = svc.GoogleLoginCallback(context.Background(), &dtos.GoogleAuthCallbackRequest{
+		Code:  "valid-code",
+		State: urlResp.State,
+	})
+	if err == nil {
+		t.Fatal("expected error for unverified google email, got nil")
+	}
+	var appErr *apperror.AppError
+	if !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request, got %v", err)
+	}
+}
+
+func TestService_GoogleLoginCallback_InvalidAndExpiredState(t *testing.T) {
+	svc, _, cleanup := setupGoogleOAuthServiceMock(t)
+	defer cleanup()
+
+	// Invalid state
+	_, err := svc.GoogleLoginCallback(context.Background(), &dtos.GoogleAuthCallbackRequest{
+		Code:  "code",
+		State: "tampered-state",
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid state")
+	}
+
+	// Expired state (15 minutes ago)
+	expiredPayload := fmt.Sprintf("google_login:abcdef:%d", time.Now().Add(-15*time.Minute).Unix())
+	expiredState, _ := crypto.Encrypt(expiredPayload, "test-calendar-secret-encryption-key-32b")
+	_, err = svc.GoogleLoginCallback(context.Background(), &dtos.GoogleAuthCallbackRequest{
+		Code:  "code",
+		State: expiredState,
+	})
+	if err == nil {
+		t.Fatal("expected error for expired state")
+	}
+}
+
+func TestService_Login_NoPassword(t *testing.T) {
+	svc, mock, cleanup := setupAuthServiceMock(t)
+	defer cleanup()
+
+	userID := uuid.New()
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE \(email = \$1 AND deleted_at IS NULL\)`).
+		WithArgs("oauth@example.com", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "password_hash", "status", "email_verified"}).
+			AddRow(userID, "oauth@example.com", "", models.UserStatusActive, true))
+
+	_, err := svc.Login(context.Background(), &dtos.LoginRequest{
+		Email:    "oauth@example.com",
+		Password: "Password123",
+	})
+	if err == nil {
+		t.Fatal("expected error for Google-only user logging in with password")
+	}
+	if !strings.Contains(err.Error(), "Google Sign-In") {
+		t.Errorf("expected Google Sign-In guidance message, got %v", err)
+	}
+}
+
+func TestService_SetPassword_And_ChangePasswordGuard(t *testing.T) {
+	svc, mock, cleanup := setupAuthServiceMock(t)
+	defer cleanup()
+
+	userID := uuid.New()
+
+	// 1. SetPassword succeeds when password_hash is empty
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE id = \$1`).
+		WithArgs(userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "password_hash", "status"}).
+			AddRow(userID, "oauth@example.com", "", models.UserStatusActive))
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "users" SET "password_hash"=\$1`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), userID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := svc.SetPassword(context.Background(), userID, &dtos.SetPasswordRequest{NewPassword: "Password123"}); err != nil {
+		t.Fatalf("expected SetPassword to succeed, got %v", err)
+	}
+
+	// 2. SetPassword fails when password_hash is already set
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE id = \$1`).
+		WithArgs(userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "password_hash", "status"}).
+			AddRow(userID, "oauth@example.com", "already-hashed", models.UserStatusActive))
+
+	if err := svc.SetPassword(context.Background(), userID, &dtos.SetPasswordRequest{NewPassword: "Password123"}); err == nil {
+		t.Fatal("expected SetPassword to fail when password already set")
+	}
+
+	// 3. ChangePassword fails when password_hash is empty
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE id = \$1`).
+		WithArgs(userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "password_hash", "status"}).
+			AddRow(userID, "oauth@example.com", "", models.UserStatusActive))
+
+	err := svc.ChangePassword(context.Background(), userID, &dtos.ChangePasswordRequest{
+		OldPassword: "OldPassword1",
+		NewPassword: "NewPassword1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "set-password") {
+		t.Errorf("expected set-password error from ChangePassword, got %v", err)
+	}
 }
 

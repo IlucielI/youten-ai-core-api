@@ -94,6 +94,23 @@ routes:
     auth: true
     permission: "profile:manage"
 
+  # Set an initial password for an OAuth-only account.
+  - method: POST
+    path: /v1/auth/set-password
+    handler: SetPassword
+    auth: true
+    permission: "profile:manage"
+
+  # Generate a Google OAuth 2.0 sign-in URL with CSRF state.
+  - method: GET
+    path: /v1/auth/google/url
+    handler: GoogleLoginURL
+
+  # Exchange a Google OAuth authorization code and issue session tokens.
+  - method: POST
+    path: /v1/auth/google/callback
+    handler: GoogleLoginCallback
+
   # Retrieve available active summary prompt templates.
   - method: GET
     path: /v1/templates

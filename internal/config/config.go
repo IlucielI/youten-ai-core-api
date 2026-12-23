@@ -153,6 +153,11 @@ type Config struct {
 	GoogleCalendarClientSecret string
 	GoogleCalendarRedirectURI  string
 	CalendarTokenEncryptionKey string
+
+	// Google OAuth Sign-In Configuration
+	GoogleOAuthClientID         string
+	GoogleOAuthClientSecret     string
+	GoogleOAuthLoginRedirectURI string
 }
 
 func Load() Config {
@@ -300,6 +305,11 @@ func Load() Config {
 		GoogleCalendarClientSecret: getEnv("GOOGLE_CALENDAR_CLIENT_SECRET", ""),
 		GoogleCalendarRedirectURI:  getEnv("GOOGLE_CALENDAR_REDIRECT_URI", "http://localhost:3000/settings/integrations/google-calendar/callback"),
 		CalendarTokenEncryptionKey: getEnvWithFallback("CALENDAR_TOKEN_ENCRYPTION_KEY", "JWT_SECRET", "youten-ai-default-calendar-token-encryption-key-32b"),
+
+		// Google OAuth Sign-In settings
+		GoogleOAuthClientID:         getEnvWithFallback("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_CALENDAR_CLIENT_ID", ""),
+		GoogleOAuthClientSecret:     getEnvWithFallback("GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_CALENDAR_CLIENT_SECRET", ""),
+		GoogleOAuthLoginRedirectURI: getEnv("GOOGLE_OAUTH_LOGIN_REDIRECT_URI", "http://localhost:3000/auth/google/callback"),
 	}
 }
 

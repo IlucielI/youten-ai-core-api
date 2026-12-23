@@ -365,6 +365,79 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /v1/auth/set-password:
+    post:
+      tags: [Auth]
+      summary: Set Initial Password
+      security:
+        - BearerAuth: []
+      description: Sets an initial password for an OAuth-only account that does not have a password configured yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                new_password:
+                  type: string
+                  minLength: 8
+                  maxLength: 72
+      responses:
+        '200':
+          description: Password set successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/auth/google/url:
+    get:
+      tags: [Auth]
+      summary: Get Google OAuth Sign-In URL
+      description: Generates a Google OAuth 2.0 authorization URL and encrypted CSRF state for sign-in.
+      responses:
+        '200':
+          description: Google OAuth URL generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseResponse'
+
+  /v1/auth/google/callback:
+    post:
+      tags: [Auth]
+      summary: Google OAuth Sign-In Callback
+      description: Exchanges a Google OAuth authorization code for user info, creates or links the user account, and issues session tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, state]
+              properties:
+                code:
+                  type: string
+                state:
+                  type: string
+                anon_token:
+                  type: string
+      responses:
+        '200':
+          description: Google login successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
   /v1/recordings/presign-upload:
     post:
       tags: [Recordings]

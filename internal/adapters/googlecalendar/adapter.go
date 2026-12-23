@@ -49,7 +49,7 @@ func NewAdapter(cfg Config) *Adapter {
 }
 
 // GetAuthURL generates the Google OAuth 2.0 authorization URL with requested scopes.
-func (a *Adapter) GetAuthURL(state string) string {
+func (a *Adapter) GetAuthURL(state string, loginHint ...string) string {
 	baseURL := "https://accounts.google.com/o/oauth2/v2/auth"
 	params := url.Values{}
 	params.Set("client_id", a.cfg.ClientID)
@@ -58,7 +58,11 @@ func (a *Adapter) GetAuthURL(state string) string {
 	params.Set("scope", "https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile")
 	params.Set("access_type", "offline")
 	params.Set("prompt", "consent")
+	params.Set("include_granted_scopes", "true")
 	params.Set("state", state)
+	if len(loginHint) > 0 && strings.TrimSpace(loginHint[0]) != "" {
+		params.Set("login_hint", strings.TrimSpace(loginHint[0]))
+	}
 
 	return fmt.Sprintf("%s?%s", baseURL, params.Encode())
 }

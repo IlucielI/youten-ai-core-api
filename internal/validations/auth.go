@@ -190,3 +190,33 @@ func ValidateResendVerificationRequest(r *dtos.ResendVerificationRequest) error 
 	)
 }
 
+// ValidateGoogleAuthCallbackRequest normalizes and validates a Google OAuth callback payload.
+func ValidateGoogleAuthCallbackRequest(r *dtos.GoogleAuthCallbackRequest) error {
+	r.Code = strings.TrimSpace(r.Code)
+	r.State = strings.TrimSpace(r.State)
+	r.AnonToken = strings.TrimSpace(r.AnonToken)
+
+	return validation.ValidateStruct(r,
+		validation.Field(&r.Code,
+			validation.Required.Error("authorization code is required"),
+		),
+		validation.Field(&r.State,
+			validation.Required.Error("state is required"),
+		),
+		validation.Field(&r.AnonToken,
+			validation.Length(0, 1024).Error("anon_token cannot exceed 1024 characters"),
+		),
+	)
+}
+
+// ValidateSetPasswordRequest validates a set-password payload for OAuth-only accounts.
+func ValidateSetPasswordRequest(r *dtos.SetPasswordRequest) error {
+	return validation.ValidateStruct(r,
+		validation.Field(&r.NewPassword,
+			validation.Required.Error("new_password is required"),
+			validation.Length(8, 72).Error("new_password must be between 8 and 72 characters"),
+			validation.Match(digitRegex).Error("new_password must contain at least one digit"),
+		),
+	)
+}
+

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,11 +35,15 @@ type mockGoogleCalendarClient struct {
 	syncErr        error
 }
 
-func (m *mockGoogleCalendarClient) GetAuthURL(state string) string {
+func (m *mockGoogleCalendarClient) GetAuthURL(state string, loginHint ...string) string {
 	if m.authURL != "" {
 		return m.authURL
 	}
-	return "https://accounts.google.com/o/oauth2/v2/auth?state=" + state
+	url := "https://accounts.google.com/o/oauth2/v2/auth?state=" + state
+	if len(loginHint) > 0 && loginHint[0] != "" {
+		url += "&login_hint=" + loginHint[0]
+	}
+	return url
 }
 
 func (m *mockGoogleCalendarClient) ExchangeCode(ctx context.Context, code string) (*services.CalendarOAuthTokenResult, *services.CalendarUserInfo, error) {
@@ -117,6 +122,24 @@ func TestService_GetGoogleCalendarAuthURL(t *testing.T) {
 	}
 	if len(dec) < len(userID.String()) || dec[:len(userID.String())] != userID.String() {
 		t.Errorf("decrypted state does not start with userID: %s", dec)
+	}
+}
+
+func TestService_GetGoogleCalendarAuthURL_WithLoginHint(t *testing.T) {
+	svc, mock, _, cleanup := setupTestCalendarService(t)
+	defer cleanup()
+
+	userID := uuid.New()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "users" WHERE id = $1 AND "users"."deleted_at" IS NULL ORDER BY "users"."id" LIMIT $2`)).
+		WithArgs(userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email"}).AddRow(userID, "alice@example.com"))
+
+	res, err := svc.GetGoogleCalendarAuthURL(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(res.AuthURL, "login_hint=alice@example.com") {
+		t.Errorf("expected login_hint in AuthURL, got %s", res.AuthURL)
 	}
 }
 

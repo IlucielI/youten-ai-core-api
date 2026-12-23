@@ -550,3 +550,69 @@ func TestResendVerificationRequest_Validate(t *testing.T) {
 	}
 }
 
+func TestGoogleAuthCallbackRequest_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		req     dtos.GoogleAuthCallbackRequest
+		wantErr bool
+	}{
+		{
+			name:    "valid callback",
+			req:     dtos.GoogleAuthCallbackRequest{Code: "auth-code-123", State: "encrypted-state"},
+			wantErr: false,
+		},
+		{
+			name:    "missing code",
+			req:     dtos.GoogleAuthCallbackRequest{Code: "  ", State: "encrypted-state"},
+			wantErr: true,
+		},
+		{
+			name:    "missing state",
+			req:     dtos.GoogleAuthCallbackRequest{Code: "auth-code-123", State: ""},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validations.ValidateGoogleAuthCallbackRequest(&tt.req)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidateGoogleAuthCallbackRequest() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSetPasswordRequest_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		req     dtos.SetPasswordRequest
+		wantErr bool
+	}{
+		{
+			name:    "valid password",
+			req:     dtos.SetPasswordRequest{NewPassword: "Password123"},
+			wantErr: false,
+		},
+		{
+			name:    "too short",
+			req:     dtos.SetPasswordRequest{NewPassword: "Pass1"},
+			wantErr: true,
+		},
+		{
+			name:    "missing digit",
+			req:     dtos.SetPasswordRequest{NewPassword: "PasswordOnly"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validations.ValidateSetPasswordRequest(&tt.req)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidateSetPasswordRequest() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+

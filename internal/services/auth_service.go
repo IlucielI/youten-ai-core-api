@@ -4,9 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +21,8 @@ import (
 	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 	"code-base-golang/internal/models"
+	"code-base-golang/internal/pkg/apperror"
+	"code-base-golang/internal/pkg/crypto"
 	"code-base-golang/internal/pkg/ctxmeta"
 	"code-base-golang/internal/pkg/hasher"
 	"code-base-golang/internal/pkg/jwt"
@@ -125,6 +132,8 @@ func (s *Service) newUserResponse(user *models.User) dtos.UserResponse {
 		MaxFileSizeMB:         resolveMaxFileSizeMB(user, s.cfg.DefaultMaxFileSizeMB),
 		MaxFileSizeMBOverride: user.MaxFileSizeMB,
 		EmailVerified:         user.EmailVerified,
+		HasPassword:           strings.TrimSpace(user.PasswordHash) != "",
+		GoogleLinked:          user.GoogleSub != nil && *user.GoogleSub != "",
 		CreatedAt:             user.CreatedAt,
 	}
 }
@@ -243,11 +252,15 @@ func (s *Service) Login(ctx context.Context, req *dtos.LoginRequest) (*dtos.Auth
 		return nil, constants.ErrInvalidCredentials
 	}
 
-	if !hasher.VerifyPassword(user.PasswordHash, req.Password) {
+	if user.Status != constants.UserStatusActive && user.Status != constants.UserStatusPending {
 		return nil, constants.ErrInvalidCredentials
 	}
 
-	if user.Status != constants.UserStatusActive && user.Status != constants.UserStatusPending {
+	if strings.TrimSpace(user.PasswordHash) == "" {
+		return nil, constants.ErrBadRequest.WithMessage("this account uses Google Sign-In; please continue with Google or reset your password")
+	}
+
+	if !hasher.VerifyPassword(user.PasswordHash, req.Password) {
 		return nil, constants.ErrInvalidCredentials
 	}
 
@@ -255,7 +268,12 @@ func (s *Service) Login(ctx context.Context, req *dtos.LoginRequest) (*dtos.Auth
 		return nil, constants.ErrEmailNotVerified
 	}
 
-	// Retrieve user role if available
+	return s.issueAuthTokens(ctx, user, req.AnonToken)
+}
+
+// issueAuthTokens generates an access/refresh token pair, persists the refresh token,
+// optionally auto-claims guest recordings, and builds AuthResponse.
+func (s *Service) issueAuthTokens(ctx context.Context, user *models.User, anonToken string) (*dtos.AuthResponse, error) {
 	claims := s.resolveUserRoleClaims(ctx, user)
 
 	sessionID := uuid.New().String()
@@ -264,7 +282,6 @@ func (s *Service) Login(ctx context.Context, req *dtos.LoginRequest) (*dtos.Auth
 		return nil, s.wrapError(ctx, err)
 	}
 
-	// Persist refresh token hash in auth_tokens table
 	refreshTokenHash := hasher.HashToken(tokenPair.RefreshToken)
 	authToken := &models.AuthToken{
 		UserID:    user.ID,
@@ -278,8 +295,8 @@ func (s *Service) Login(ctx context.Context, req *dtos.LoginRequest) (*dtos.Auth
 	}
 
 	claimedCount := 0
-	if req.AnonToken != "" {
-		claimedCount = s.autoClaimGuestRecordings(ctx, user.ID, req.AnonToken)
+	if anonToken != "" {
+		claimedCount = s.autoClaimGuestRecordings(ctx, user.ID, anonToken)
 	}
 
 	return &dtos.AuthResponse{
@@ -686,6 +703,10 @@ func (s *Service) ChangePassword(ctx context.Context, userID uuid.UUID, req *dto
 		return constants.ErrUserInactive
 	}
 
+	if strings.TrimSpace(user.PasswordHash) == "" {
+		return constants.ErrBadRequest.WithMessage("no password set; please use set-password")
+	}
+
 	// Verify old password against stored hash
 	if !hasher.VerifyPassword(user.PasswordHash, req.OldPassword) {
 		return constants.ErrBadRequest.WithMessage("current password is incorrect")
@@ -707,6 +728,288 @@ func (s *Service) ChangePassword(ctx context.Context, userID uuid.UUID, req *dto
 		return s.wrapError(ctx, err)
 	}
 
+	return nil
+}
+
+// SetPassword sets an initial password for an OAuth-only account that has no password_hash yet.
+func (s *Service) SetPassword(ctx context.Context, userID uuid.UUID, req *dtos.SetPasswordRequest) error {
+	user, err := s.repo.FindUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return constants.ErrUserNotFound
+		}
+		return s.wrapError(ctx, err)
+	}
+	if user == nil || user.Status != constants.UserStatusActive {
+		return constants.ErrUserInactive
+	}
+	if strings.TrimSpace(user.PasswordHash) != "" {
+		return constants.ErrBadRequest.WithMessage("password is already set; please use change-password")
+	}
+
+	passwordHash, err := hasher.HashPassword(req.NewPassword)
+	if err != nil {
+		return s.wrapError(ctx, err)
+	}
+
+	if err := s.repo.UpdateUserPassword(ctx, user.ID, passwordHash); err != nil {
+		return s.wrapError(ctx, err)
+	}
+
+	return nil
+}
+
+const (
+	googleOAuthStatePrefix = "google_login:"
+	googleOAuthStateTTL    = 10 * time.Minute
+	googleOAuthAuthBaseURL = "https://accounts.google.com/o/oauth2/v2/auth"
+	googleOAuthTokenURL    = "https://oauth2.googleapis.com/token"
+	googleOAuthUserInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
+)
+
+type googleUserInfo struct {
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	VerifiedEmail bool   `json:"verified_email"`
+	Name          string `json:"name"`
+}
+
+func (s *Service) oauthHTTPClient() *http.Client {
+	if s.googleOAuthHTTPClient != nil {
+		return s.googleOAuthHTTPClient
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+// GetGoogleLoginAuthURL generates the Google OAuth 2.0 sign-in URL with an encrypted CSRF state token.
+func (s *Service) GetGoogleLoginAuthURL(ctx context.Context) (*dtos.GoogleAuthURLResponse, error) {
+	if strings.TrimSpace(s.cfg.GoogleOAuthClientID) == "" {
+		return nil, apperror.New(http.StatusServiceUnavailable, constants.ErrCodeFeatureComingSoon, "google sign-in is currently unavailable")
+	}
+
+	randomBytes := make([]byte, 16)
+	if _, err := rand.Read(randomBytes); err != nil {
+		return nil, s.wrapError(ctx, err)
+	}
+
+	statePayload := fmt.Sprintf("%s%s:%d", googleOAuthStatePrefix, hex.EncodeToString(randomBytes), time.Now().Unix())
+	encryptedState, err := crypto.Encrypt(statePayload, s.getCalendarEncryptionKey())
+	if err != nil {
+		return nil, s.wrapError(ctx, fmt.Errorf("failed to generate secure oauth state: %w", err))
+	}
+
+	params := url.Values{}
+	params.Set("client_id", s.cfg.GoogleOAuthClientID)
+	params.Set("redirect_uri", s.cfg.GoogleOAuthLoginRedirectURI)
+	params.Set("response_type", "code")
+	params.Set("scope", "openid email profile")
+	params.Set("access_type", "online")
+	params.Set("prompt", "select_account")
+	params.Set("state", encryptedState)
+
+	return &dtos.GoogleAuthURLResponse{
+		AuthURL: fmt.Sprintf("%s?%s", googleOAuthAuthBaseURL, params.Encode()),
+		State:   encryptedState,
+	}, nil
+}
+
+// GoogleLoginCallback verifies the OAuth state, exchanges the code with Google,
+// finds or creates the user, auto-claims any guest recordings, and issues session tokens.
+func (s *Service) GoogleLoginCallback(ctx context.Context, req *dtos.GoogleAuthCallbackRequest) (*dtos.AuthResponse, error) {
+	if strings.TrimSpace(s.cfg.GoogleOAuthClientID) == "" || strings.TrimSpace(s.cfg.GoogleOAuthClientSecret) == "" {
+		return nil, apperror.New(http.StatusServiceUnavailable, constants.ErrCodeFeatureComingSoon, "google sign-in is currently unavailable")
+	}
+
+	if err := s.validateGoogleLoginState(req.State); err != nil {
+		return nil, err
+	}
+
+	info, err := s.exchangeGoogleLoginCode(ctx, req.Code)
+	if err != nil {
+		return nil, err
+	}
+
+	if !info.VerifiedEmail {
+		return nil, constants.ErrBadRequest.WithMessage("google account email is not verified")
+	}
+	if strings.TrimSpace(info.ID) == "" || strings.TrimSpace(info.Email) == "" {
+		return nil, constants.ErrBadRequest.WithMessage("incomplete google user profile")
+	}
+
+	user, err := s.findOrCreateGoogleUser(ctx, info)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.issueAuthTokens(ctx, user, req.AnonToken)
+}
+
+func (s *Service) validateGoogleLoginState(state string) error {
+	decrypted, err := crypto.Decrypt(state, s.getCalendarEncryptionKey())
+	if err != nil || !strings.HasPrefix(decrypted, googleOAuthStatePrefix) {
+		return constants.ErrBadRequest.WithMessage("invalid or expired oauth state")
+	}
+
+	parts := strings.Split(decrypted, ":")
+	if len(parts) != 3 {
+		return constants.ErrBadRequest.WithMessage("invalid or expired oauth state")
+	}
+
+	ts, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || ts <= 0 {
+		return constants.ErrBadRequest.WithMessage("invalid or expired oauth state")
+	}
+
+	issuedAt := time.Unix(ts, 0)
+	age := time.Since(issuedAt)
+	if age > googleOAuthStateTTL || age < -time.Minute {
+		return constants.ErrBadRequest.WithMessage("invalid or expired oauth state")
+	}
+	return nil
+}
+
+func (s *Service) exchangeGoogleLoginCode(ctx context.Context, code string) (*googleUserInfo, error) {
+	data := url.Values{}
+	data.Set("code", code)
+	data.Set("client_id", s.cfg.GoogleOAuthClientID)
+	data.Set("client_secret", s.cfg.GoogleOAuthClientSecret)
+	data.Set("redirect_uri", s.cfg.GoogleOAuthLoginRedirectURI)
+	data.Set("grant_type", "authorization_code")
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, googleOAuthTokenURL, strings.NewReader(data.Encode()))
+	if err != nil {
+		return nil, s.wrapError(ctx, fmt.Errorf("failed to create google token request: %w", err))
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := s.oauthHTTPClient().Do(httpReq)
+	if err != nil {
+		return nil, constants.ErrBadRequest.WithMessage("google token exchange failed")
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return nil, constants.ErrBadRequest.WithMessage("google token exchange failed")
+	}
+
+	var tokenResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &tokenResp); err != nil || strings.TrimSpace(tokenResp.AccessToken) == "" {
+		return nil, constants.ErrBadRequest.WithMessage("invalid google token response")
+	}
+
+	return s.fetchGoogleUserInfo(ctx, tokenResp.AccessToken)
+}
+
+func (s *Service) fetchGoogleUserInfo(ctx context.Context, accessToken string) (*googleUserInfo, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, googleOAuthUserInfoURL, nil)
+	if err != nil {
+		return nil, s.wrapError(ctx, fmt.Errorf("failed to create google userinfo request: %w", err))
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+accessToken)
+
+	resp, err := s.oauthHTTPClient().Do(httpReq)
+	if err != nil {
+		return nil, constants.ErrBadRequest.WithMessage("failed to fetch google user profile")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, constants.ErrBadRequest.WithMessage("failed to fetch google user profile")
+	}
+
+	var info googleUserInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, constants.ErrBadRequest.WithMessage("invalid google user profile response")
+	}
+	return &info, nil
+}
+
+func (s *Service) findOrCreateGoogleUser(ctx context.Context, info *googleUserInfo) (*models.User, error) {
+	email := strings.ToLower(strings.TrimSpace(info.Email))
+
+	user, err := s.repo.FindUserByGoogleSub(ctx, info.ID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, s.wrapError(ctx, err)
+	}
+
+	if user == nil {
+		user, err = s.repo.FindUserByEmail(ctx, email)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, s.wrapError(ctx, err)
+		}
+	}
+
+	if user != nil {
+		if err := s.syncExistingGoogleUser(ctx, user, info); err != nil {
+			return nil, err
+		}
+		return user, nil
+	}
+
+	defaultRole, roleErr := s.repo.FindDefaultUserRole(ctx)
+	var defaultRoleID *uuid.UUID
+	if roleErr == nil && defaultRole != nil {
+		defaultRoleID = &defaultRole.ID
+	} else {
+		fallbackID := uuid.MustParse("00000000-0000-0000-0000-000000000020")
+		defaultRoleID = &fallbackID
+	}
+
+	fullName := strings.TrimSpace(info.Name)
+	if fullName == "" {
+		fullName = strings.Split(email, "@")[0]
+	}
+	sub := info.ID
+
+	newUser := &models.User{
+		Email:         email,
+		GoogleSub:     &sub,
+		FullName:      fullName,
+		Status:        constants.UserStatusActive,
+		RoleID:        defaultRoleID,
+		EmailVerified: true,
+	}
+	if err := s.repo.CreateUser(ctx, newUser); err != nil {
+		return nil, s.wrapError(ctx, err)
+	}
+	newUser.Role = defaultRole
+	return newUser, nil
+}
+
+func (s *Service) syncExistingGoogleUser(ctx context.Context, user *models.User, info *googleUserInfo) error {
+	if user.Status == constants.UserStatusSuspended {
+		return constants.ErrUserInactive
+	}
+	if user.GoogleSub != nil && *user.GoogleSub != info.ID {
+		return constants.ErrConflict.WithMessage("this email is already linked to another Google account")
+	}
+
+	if user.GoogleSub == nil {
+		if err := s.repo.UpdateUserGoogleSub(ctx, user.ID, info.ID); err != nil {
+			return s.wrapError(ctx, err)
+		}
+		sub := info.ID
+		user.GoogleSub = &sub
+	}
+
+	if !user.EmailVerified || user.Status == constants.UserStatusPending {
+		if err := s.repo.MarkEmailVerified(ctx, user.ID); err != nil {
+			return s.wrapError(ctx, err)
+		}
+		user.EmailVerified = true
+		user.Status = constants.UserStatusActive
+	}
+
+	trimmedName := strings.TrimSpace(info.Name)
+	if strings.TrimSpace(user.FullName) == "" && trimmedName != "" {
+		if err := s.repo.UpdateUserFullName(ctx, user.ID, trimmedName); err != nil {
+			return s.wrapError(ctx, err)
+		}
+		user.FullName = trimmedName
+	}
 	return nil
 }
 

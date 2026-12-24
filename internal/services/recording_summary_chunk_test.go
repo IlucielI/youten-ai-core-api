@@ -36,10 +36,10 @@ func TestSplitTranscriptIntoChunks_LongLinesWithoutNewlines(t *testing.T) {
 	}
 }
 
-func TestDeterministicCondenseChunk_RuneSafeMultibyte(t *testing.T) {
+func TestUniformLineSampleCondense_RuneSafeMultibyte(t *testing.T) {
 	// Japanese / multibyte characters where each rune is 3 bytes
 	multibyteText := "こんにちは世界。これは長いテキストです。\n第二行です。\n第三行です。\n第四行です。\n第五行です。"
-	condensed := deterministicCondenseChunk(multibyteText, 15)
+	condensed := uniformLineSampleCondense(multibyteText, 15)
 
 	if !utf8.ValidString(condensed) {
 		t.Errorf("condensed text is not valid UTF-8: %s", condensed)

@@ -7,6 +7,7 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 
+	"code-base-golang/internal/constants"
 	"code-base-golang/internal/dtos"
 )
 
@@ -172,7 +173,11 @@ func ValidateResolveReportRequest(r *dtos.ResolveReportRequest) error {
 	r.ResolutionNote = strings.TrimSpace(r.ResolutionNote)
 
 	return validation.ValidateStruct(r,
-		validation.Field(&r.Action, validation.Required, validation.In("DISMISS", "SUSPEND_RECORDING", "BAN_USER")),
+		validation.Field(&r.Action, validation.Required, validation.In(
+			constants.ReportActionDismiss,
+			constants.ReportActionSuspendRecording,
+			constants.ReportActionBanUser,
+		)),
 		validation.Field(&r.ResolutionNote, validation.Length(0, 1000)),
 	)
 }

@@ -677,6 +677,83 @@ func isPayloadTooLargeError(body string) bool {
 		strings.Contains(lower, "string_above_max_length")
 }
 
+type sseUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+type sseStreamChunk struct {
+	ID    string `json:"id"`
+	Error *struct {
+		Message string      `json:"message"`
+		Type    string      `json:"type"`
+		Code    interface{} `json:"code"`
+	} `json:"error"`
+	Choices []struct {
+		Index int `json:"index"`
+		Delta struct {
+			Role             string `json:"role,omitempty"`
+			Content          string `json:"content,omitempty"`
+			ReasoningContent string `json:"reasoning_content,omitempty"`
+			Thought          string `json:"thought,omitempty"`
+		} `json:"delta"`
+		Message struct {
+			Role             string `json:"role,omitempty"`
+			Content          string `json:"content,omitempty"`
+			ReasoningContent string `json:"reasoning_content,omitempty"`
+			Thought          string `json:"thought,omitempty"`
+		} `json:"message"`
+		FinishReason string `json:"finish_reason,omitempty"`
+	} `json:"choices"`
+	Usage sseUsage `json:"usage"`
+}
+
+func applySSEPayload(
+	payload string,
+	contentBuilder *strings.Builder,
+	reasoningBuilder *strings.Builder,
+	usage *sseUsage,
+	finishReason *string,
+	lastStreamError *string,
+) {
+	var chunk sseStreamChunk
+	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		return
+	}
+	if chunk.Error != nil && chunk.Error.Message != "" {
+		*lastStreamError = chunk.Error.Message
+	}
+	if chunk.Usage.TotalTokens > 0 {
+		*usage = chunk.Usage
+	}
+	if len(chunk.Choices) == 0 {
+		return
+	}
+
+	choice := chunk.Choices[0]
+	if choice.Delta.Content != "" {
+		contentBuilder.WriteString(choice.Delta.Content)
+	} else if choice.Message.Content != "" {
+		contentBuilder.WriteString(choice.Message.Content)
+	}
+
+	// Collect reasoning/thought tokens if present (for thinking models)
+	if choice.Delta.ReasoningContent != "" {
+		reasoningBuilder.WriteString(choice.Delta.ReasoningContent)
+	} else if choice.Delta.Thought != "" {
+		reasoningBuilder.WriteString(choice.Delta.Thought)
+	} else if choice.Message.ReasoningContent != "" {
+		reasoningBuilder.WriteString(choice.Message.ReasoningContent)
+	} else if choice.Message.Thought != "" {
+		reasoningBuilder.WriteString(choice.Message.Thought)
+	}
+
+	if choice.FinishReason != "" {
+		*finishReason = choice.FinishReason
+	}
+}
+
 // parseSSEChatResponse reconstructs a full chat completion response from an SSE event stream payload.
 func parseSSEChatResponse(respBytes []byte) (*openAIChatResponse, error) {
 	reader := bufio.NewReader(bytes.NewReader(respBytes))
@@ -684,11 +761,7 @@ func parseSSEChatResponse(respBytes []byte) (*openAIChatResponse, error) {
 	var reasoningBuilder strings.Builder
 	var finishReason string
 	var lastStreamError string
-	var usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-	}
+	var usage sseUsage
 
 	for {
 		line, err := reader.ReadString('\n')
@@ -697,73 +770,12 @@ func parseSSEChatResponse(respBytes []byte) (*openAIChatResponse, error) {
 		}
 
 		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && strings.HasPrefix(trimmed, "data:") {
+		if strings.HasPrefix(trimmed, "data:") {
 			payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 			if payload == "[DONE]" {
 				break
 			}
-
-			var chunk struct {
-				ID    string `json:"id"`
-				Error *struct {
-					Message string      `json:"message"`
-					Type    string      `json:"type"`
-					Code    interface{} `json:"code"`
-				} `json:"error"`
-				Choices []struct {
-					Index int `json:"index"`
-					Delta struct {
-						Role             string `json:"role,omitempty"`
-						Content          string `json:"content,omitempty"`
-						ReasoningContent string `json:"reasoning_content,omitempty"`
-						Thought          string `json:"thought,omitempty"`
-					} `json:"delta"`
-					Message struct {
-						Role             string `json:"role,omitempty"`
-						Content          string `json:"content,omitempty"`
-						ReasoningContent string `json:"reasoning_content,omitempty"`
-						Thought          string `json:"thought,omitempty"`
-					} `json:"message"`
-					FinishReason string `json:"finish_reason,omitempty"`
-				} `json:"choices"`
-				Usage struct {
-					PromptTokens     int `json:"prompt_tokens"`
-					CompletionTokens int `json:"completion_tokens"`
-					TotalTokens      int `json:"total_tokens"`
-				} `json:"usage"`
-			}
-
-			if err := json.Unmarshal([]byte(payload), &chunk); err == nil {
-				if chunk.Error != nil && chunk.Error.Message != "" {
-					lastStreamError = chunk.Error.Message
-				}
-				if chunk.Usage.TotalTokens > 0 {
-					usage = chunk.Usage
-				}
-				if len(chunk.Choices) > 0 {
-					choice := chunk.Choices[0]
-					if choice.Delta.Content != "" {
-						contentBuilder.WriteString(choice.Delta.Content)
-					} else if choice.Message.Content != "" {
-						contentBuilder.WriteString(choice.Message.Content)
-					}
-
-					// Collect reasoning/thought tokens if present (for thinking models)
-					if choice.Delta.ReasoningContent != "" {
-						reasoningBuilder.WriteString(choice.Delta.ReasoningContent)
-					} else if choice.Delta.Thought != "" {
-						reasoningBuilder.WriteString(choice.Delta.Thought)
-					} else if choice.Message.ReasoningContent != "" {
-						reasoningBuilder.WriteString(choice.Message.ReasoningContent)
-					} else if choice.Message.Thought != "" {
-						reasoningBuilder.WriteString(choice.Message.Thought)
-					}
-
-					if choice.FinishReason != "" {
-						finishReason = choice.FinishReason
-					}
-				}
-			}
+			applySSEPayload(payload, &contentBuilder, &reasoningBuilder, &usage, &finishReason, &lastStreamError)
 		}
 
 		if err == io.EOF {

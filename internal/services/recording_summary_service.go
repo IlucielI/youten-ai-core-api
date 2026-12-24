@@ -894,10 +894,6 @@ func truncateRunes(s string, maxRunes int) string {
 	return string(r[:maxRunes])
 }
 
-func deterministicCondenseChunk(text string, maxChars int) string {
-	return uniformLineSampleCondense(text, maxChars)
-}
-
 func uniformLineSampleCondense(text string, maxChars int) string {
 	trimmed := strings.TrimSpace(text)
 	if maxChars <= 0 {

@@ -9,9 +9,7 @@ const (
 )
 
 const (
-	FeedbackStatusNew      = "new"
-	FeedbackStatusReviewed = "reviewed"
-	FeedbackStatusResolved = "resolved"
+	FeedbackStatusNew = "new"
 )
 
 const (

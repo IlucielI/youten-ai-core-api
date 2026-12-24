@@ -12,15 +12,8 @@ const (
 	ScopeWaitlistJoin     Scope = "waitlist:join"
 
 	// Registered User & Pro Permissions
-	ScopeRecordingsShare  Scope = "recordings:share"
-	ScopeRecordingsSearch Scope = "recordings:search"
-	ScopeWorkspaceSearch  Scope = "workspace:search"
-	ScopeWorkspaceMemory  Scope = "workspace:memory"
-	ScopeSpeakersManage   Scope = "speakers:manage"
-	ScopeExportPDF        Scope = "export:pdf"
-	ScopeProfileManage    Scope = "profile:manage"
-	ScopeCalendarRead     Scope = "calendar:read"
-	ScopeCalendarManage   Scope = "calendar:manage"
+	ScopeRecordingsShare Scope = "recordings:share"
+	ScopeProfileManage   Scope = "profile:manage"
 
 	// Wildcard Scope
 	ScopeWildcard Scope = "*"

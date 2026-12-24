@@ -24,6 +24,22 @@ func (r *Repositories) FindUserByID(ctx context.Context, id uuid.UUID) (*models.
 	return &user, nil
 }
 
+// FindUsersByIDs retrieves multiple users by their UUIDs, keyed by user ID.
+func (r *Repositories) FindUsersByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*models.User, error) {
+	result := make(map[uuid.UUID]*models.User, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var users []models.User
+	if err := r.db.WithContext(ctx).Where("id IN ?", ids).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	for i := range users {
+		result[users[i].ID] = &users[i]
+	}
+	return result, nil
+}
+
 // FindUserByIDWithRole retrieves a user by their UUID with their UserRole preloaded.
 func (r *Repositories) FindUserByIDWithRole(ctx context.Context, id uuid.UUID) (*models.User, error) {
 	var user models.User

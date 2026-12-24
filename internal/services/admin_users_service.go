@@ -32,15 +32,19 @@ func (s *Service) AdminListUsers(ctx context.Context, q dtos.AdminUserListQuery)
 		return nil, s.wrapError(ctx, err)
 	}
 
+	userIDs := make([]uuid.UUID, 0, len(users))
+	for _, u := range users {
+		userIDs = append(userIDs, u.ID)
+	}
+	countsToday, err := s.repo.CountUsersRecordingsToday(ctx, userIDs)
+	if err != nil {
+		countsToday = make(map[uuid.UUID]int64)
+	}
+
 	items := make([]dtos.AdminUserListItem, 0, len(users))
 	for _, u := range users {
 		dailyQuota := resolveDailyQuota(&u)
-
-		countToday, err := s.repo.CountUserRecordingsToday(ctx, u.ID)
-		if err != nil {
-			countToday = 0
-		}
-
+		countToday := countsToday[u.ID]
 		maxFileSizeMB := resolveMaxFileSizeMB(&u, s.cfg.DefaultMaxFileSizeMB)
 
 		items = append(items, dtos.AdminUserListItem{

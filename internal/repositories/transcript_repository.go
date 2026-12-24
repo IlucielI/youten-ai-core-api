@@ -33,6 +33,26 @@ func (r *Repositories) ListTranscriptSegmentsByRecordingID(ctx context.Context, 
 	return segments, nil
 }
 
+// ListTranscriptSegmentsByRecordingIDs retrieves all transcript segments for multiple recordings in chronological order, grouped by recording ID.
+func (r *Repositories) ListTranscriptSegmentsByRecordingIDs(ctx context.Context, recordingIDs []uuid.UUID) (map[uuid.UUID][]models.TranscriptSegment, error) {
+	result := make(map[uuid.UUID][]models.TranscriptSegment, len(recordingIDs))
+	if len(recordingIDs) == 0 {
+		return result, nil
+	}
+	var segments []models.TranscriptSegment
+	err := r.db.WithContext(ctx).
+		Where("recording_id IN ?", recordingIDs).
+		Order("recording_id ASC, sequence_order ASC, start_time ASC").
+		Find(&segments).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, seg := range segments {
+		result[seg.RecordingID] = append(result[seg.RecordingID], seg)
+	}
+	return result, nil
+}
+
 // UpdateTranscriptSpeakerName renames a speaker label across all segments of a recording.
 func (r *Repositories) UpdateTranscriptSpeakerName(ctx context.Context, recordingID uuid.UUID, speakerLabel string, newName string) error {
 	return r.db.WithContext(ctx).

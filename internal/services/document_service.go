@@ -22,6 +22,85 @@ import (
 
 const defaultDocumentDownloadExpiry = 15 * time.Minute
 
+type documentCreateParams struct {
+	File             io.Reader
+	Filename         string
+	Size             int64
+	ContentType      string
+	MaxSizeMB        int
+	Title            string
+	SelectedTemplate string
+	OutputLanguage   string
+	BeforeUpload     func() error
+	ConfigureRecord  func(doc *models.Recording)
+	PersistErrorMsg  string
+}
+
+func (s *Service) prepareAndPersistDocument(ctx context.Context, params documentCreateParams) (*models.Recording, string, string, error) {
+	safeFilename, resolvedMIME, err := validateDocumentFile(params.Filename, params.ContentType, params.Size, params.MaxSizeMB)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	if params.BeforeUpload != nil {
+		if err := params.BeforeUpload(); err != nil {
+			return nil, "", "", err
+		}
+	}
+
+	docID := uuid.New()
+	objectKey := fmt.Sprintf("documents/%s/%s", docID.String(), safeFilename)
+	if err := s.uploadDocumentToStorage(ctx, objectKey, params.File, params.Size, resolvedMIME); err != nil {
+		return nil, "", "", err
+	}
+
+	title := strings.TrimSpace(params.Title)
+	if title == "" {
+		title = strings.TrimSuffix(safeFilename, filepath.Ext(safeFilename))
+	}
+	template := strings.ToUpper(strings.TrimSpace(params.SelectedTemplate))
+	if template == "" {
+		template = constants.TemplateKeyGeneral
+	}
+	language := strings.TrimSpace(params.OutputLanguage)
+	if language == "" {
+		language = constants.LanguageAuto
+	}
+
+	now := time.Now().UTC()
+	doc := models.Recording{
+		BaseModel: models.BaseModel{
+			ID:        docID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		Title:            title,
+		OriginalFilename: safeFilename,
+		ItemType:         constants.RecordingItemTypeDocument,
+		MimeType:         &resolvedMIME,
+		FileSizeBytes:    params.Size,
+		SourceMediaURL:   &objectKey,
+		SourceType:       constants.RecordingSourceTypeDocument,
+		Status:           models.RecordingStatusQueued,
+		SelectedTemplate: template,
+		OutputLanguage:   language,
+		ConsentGiven:     true,
+		ConsentVersion:   "1.0",
+		ConsentAt:        &now,
+	}
+
+	if params.ConfigureRecord != nil {
+		params.ConfigureRecord(&doc)
+	}
+
+	if err := s.repo.CreateRecording(ctx, &doc); err != nil {
+		s.deleteStorageKeyBestEffort(ctx, doc.ID, objectKey, map[string]struct{}{})
+		return nil, "", "", fmt.Errorf("%s: %w", params.PersistErrorMsg, err)
+	}
+
+	return &doc, objectKey, resolvedMIME, nil
+}
+
 // UploadDocument validates format, size, workspace RBAC, and workspace document quota,
 // uploads the file to S3, creates a DOCUMENT recording item, and publishes TopicDocumentExtract.
 func (s *Service) UploadDocument(
@@ -49,74 +128,43 @@ func (s *Service) UploadDocument(
 		return nil, err
 	}
 
-	safeFilename, resolvedMIME, err := validateDocumentFile(filename, contentType, size, s.effectiveMaxDocumentSizeMB())
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.checkWorkspaceDocumentQuota(ctx, wsID); err != nil {
-		return nil, err
-	}
-
-	folderID, err := s.resolveValidatedFolderID(ctx, wsID, req.FolderID)
-	if err != nil {
-		return nil, err
-	}
-
-	docID := uuid.New()
-	objectKey := fmt.Sprintf("documents/%s/%s", docID.String(), safeFilename)
-	if err := s.uploadDocumentToStorage(ctx, objectKey, file, size, resolvedMIME); err != nil {
-		return nil, err
-	}
-
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = strings.TrimSuffix(safeFilename, filepath.Ext(safeFilename))
-	}
-	template := strings.ToUpper(strings.TrimSpace(req.SelectedTemplate))
-	if template == "" {
-		template = constants.TemplateKeyGeneral
-	}
-	language := strings.TrimSpace(req.OutputLanguage)
-	if language == "" {
-		language = constants.LanguageAuto
-	}
-
-	now := time.Now().UTC()
-	doc := models.Recording{
-		BaseModel: models.BaseModel{
-			ID:        docID,
-			CreatedAt: now,
-			UpdatedAt: now,
+	var folderID *uuid.UUID
+	doc, objectKey, resolvedMIME, err := s.prepareAndPersistDocument(ctx, documentCreateParams{
+		File:             file,
+		Filename:         filename,
+		Size:             size,
+		ContentType:      contentType,
+		MaxSizeMB:        s.effectiveMaxDocumentSizeMB(),
+		Title:            req.Title,
+		SelectedTemplate: req.SelectedTemplate,
+		OutputLanguage:   req.OutputLanguage,
+		PersistErrorMsg:  "failed to persist document",
+		BeforeUpload: func() error {
+			if err := s.checkWorkspaceDocumentQuota(ctx, wsID); err != nil {
+				return err
+			}
+			resolvedFolderID, err := s.resolveValidatedFolderID(ctx, wsID, req.FolderID)
+			if err != nil {
+				return err
+			}
+			folderID = resolvedFolderID
+			return nil
 		},
-		WorkspaceID:      &wsID,
-		FolderID:         folderID,
-		UserID:           &userID,
-		Title:            title,
-		OriginalFilename: safeFilename,
-		ItemType:         constants.RecordingItemTypeDocument,
-		MimeType:         &resolvedMIME,
-		FileSizeBytes:    size,
-		SourceMediaURL:   &objectKey,
-		SourceType:       constants.RecordingSourceTypeDocument,
-		Status:           models.RecordingStatusQueued,
-		SelectedTemplate: template,
-		OutputLanguage:   language,
-		ConsentGiven:     true,
-		ConsentVersion:   "1.0",
-		ConsentAt:        &now,
-	}
-
-	if err := s.repo.CreateRecording(ctx, &doc); err != nil {
-		s.deleteStorageKeyBestEffort(ctx, doc.ID, objectKey, map[string]struct{}{})
-		return nil, fmt.Errorf("failed to persist document: %w", err)
-	}
-
-	if err := s.publishDocumentExtractEvent(ctx, &doc, objectKey, resolvedMIME); err != nil {
+		ConfigureRecord: func(d *models.Recording) {
+			d.WorkspaceID = &wsID
+			d.FolderID = folderID
+			d.UserID = &userID
+		},
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	return toDocumentUploadResponse(&doc), nil
+	if err := s.publishDocumentExtractEvent(ctx, doc, objectKey, resolvedMIME); err != nil {
+		return nil, err
+	}
+
+	return toDocumentUploadResponse(doc), nil
 }
 
 // AttachNewDocumentToRecording uploads a new document and links it to a parent recording.
@@ -145,70 +193,38 @@ func (s *Service) AttachNewDocumentToRecording(
 		return nil, err
 	}
 
-	safeFilename, resolvedMIME, err := validateDocumentFile(filename, contentType, size, maxSizeMB)
+	doc, objectKey, resolvedMIME, err := s.prepareAndPersistDocument(ctx, documentCreateParams{
+		File:            file,
+		Filename:        filename,
+		Size:            size,
+		ContentType:     contentType,
+		MaxSizeMB:       maxSizeMB,
+		Title:           req.Title,
+		OutputLanguage:  req.OutputLanguage,
+		PersistErrorMsg: "failed to persist attached document",
+		ConfigureRecord: func(d *models.Recording) {
+			if parent.IsGuest {
+				d.IsGuest = true
+				d.OwnershipToken = parent.OwnershipToken
+				d.ExpiresAt = parent.ExpiresAt
+				d.GuestIP = parent.GuestIP
+				return
+			}
+			d.WorkspaceID = parent.WorkspaceID
+			d.FolderID = parent.FolderID
+			d.UserID = authUserID
+			d.IsGuest = false
+		},
+	})
 	if err != nil {
 		return nil, err
-	}
-
-	docID := uuid.New()
-	objectKey := fmt.Sprintf("documents/%s/%s", docID.String(), safeFilename)
-	if err := s.uploadDocumentToStorage(ctx, objectKey, file, size, resolvedMIME); err != nil {
-		return nil, err
-	}
-
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = strings.TrimSuffix(safeFilename, filepath.Ext(safeFilename))
-	}
-	language := strings.TrimSpace(req.OutputLanguage)
-	if language == "" {
-		language = constants.LanguageAuto
-	}
-
-	now := time.Now().UTC()
-	doc := models.Recording{
-		BaseModel: models.BaseModel{
-			ID:        docID,
-			CreatedAt: now,
-			UpdatedAt: now,
-		},
-		Title:            title,
-		OriginalFilename: safeFilename,
-		ItemType:         constants.RecordingItemTypeDocument,
-		MimeType:         &resolvedMIME,
-		FileSizeBytes:    size,
-		SourceMediaURL:   &objectKey,
-		SourceType:       constants.RecordingSourceTypeDocument,
-		Status:           models.RecordingStatusQueued,
-		SelectedTemplate: constants.TemplateKeyGeneral,
-		OutputLanguage:   language,
-		ConsentGiven:     true,
-		ConsentVersion:   "1.0",
-		ConsentAt:        &now,
-	}
-
-	if parent.IsGuest {
-		doc.IsGuest = true
-		doc.OwnershipToken = parent.OwnershipToken
-		doc.ExpiresAt = parent.ExpiresAt
-		doc.GuestIP = parent.GuestIP
-	} else {
-		doc.WorkspaceID = parent.WorkspaceID
-		doc.FolderID = parent.FolderID
-		doc.UserID = authUserID
-		doc.IsGuest = false
-	}
-
-	if err := s.repo.CreateRecording(ctx, &doc); err != nil {
-		s.deleteStorageKeyBestEffort(ctx, doc.ID, objectKey, map[string]struct{}{})
-		return nil, fmt.Errorf("failed to persist attached document: %w", err)
 	}
 
 	if err := s.repo.CreateRecordingAttachment(ctx, parent.ID, doc.ID); err != nil {
 		return nil, fmt.Errorf("failed to link document attachment: %w", err)
 	}
 
-	if err := s.publishDocumentExtractEvent(ctx, &doc, objectKey, resolvedMIME); err != nil {
+	if err := s.publishDocumentExtractEvent(ctx, doc, objectKey, resolvedMIME); err != nil {
 		return nil, err
 	}
 
@@ -424,10 +440,11 @@ func (s *Service) ListDocuments(ctx context.Context, query dtos.RecordingFilterQ
 
 // GetDocumentDetail retrieves detail metadata, extracted segments, and active summary for a document.
 func (s *Service) GetDocumentDetail(ctx context.Context, id uuid.UUID, ownershipToken string) (*dtos.RecordingDetailResponse, error) {
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	return s.GetRecordingDetail(ctx, id, ownershipToken)
+	return s.getRecordingDetailWithRecord(ctx, doc, ownershipToken)
 }
 
 // DeleteDocument soft-deletes a document and cleans up its S3 artifacts.
@@ -435,18 +452,20 @@ func (s *Service) DeleteDocument(ctx context.Context, id uuid.UUID, ownershipTok
 	if !ctxmeta.IsAuthenticated(ctx) {
 		return constants.ErrUnauthorized
 	}
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return err
 	}
-	return s.DeleteRecording(ctx, id, ownershipToken...)
+	return s.deleteRecordingWithRecord(ctx, doc, ownershipToken...)
 }
 
 // GetDocumentProgress subscribes to real-time SSE pipeline progress for a document.
 func (s *Service) GetDocumentProgress(ctx context.Context, id uuid.UUID, ownershipToken string) (*sse.ProgressEvent, <-chan sse.ProgressEvent, func(), error) {
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return nil, nil, nil, err
 	}
-	return s.GetRecordingProgress(ctx, id, ownershipToken)
+	return s.getRecordingProgressWithRecord(ctx, doc, ownershipToken)
 }
 
 // RetryDocument initiates a smart retry of a failed document processing pipeline.
@@ -459,7 +478,7 @@ func (s *Service) RetryDocument(ctx context.Context, id uuid.UUID, ownershipToke
 	if !s.authorizeRecordingAccess(ctx, doc, ownershipToken, dtos.RecordingAccessPolicy{AllowShareToken: false}) {
 		return nil, constants.ErrForbidden
 	}
-	return s.RetryRecordingPipeline(ctx, id, ownershipToken)
+	return s.retryRecordingPipelineWithRecord(ctx, doc, ownershipToken)
 }
 
 // MoveDocumentFolder reassigns a document to a different folder within its workspace or unassigns it.
@@ -467,10 +486,11 @@ func (s *Service) MoveDocumentFolder(ctx context.Context, id uuid.UUID, req dtos
 	if !ctxmeta.IsAuthenticated(ctx) {
 		return constants.ErrUnauthorized
 	}
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return err
 	}
-	return s.MoveRecording(ctx, id, req)
+	return s.moveRecordingWithRecord(ctx, doc, req)
 }
 
 // InitiateDocumentChatStream starts an interactive grounded RAG chat stream for a document.
@@ -480,10 +500,11 @@ func (s *Service) InitiateDocumentChatStream(
 	ownershipToken string,
 	req dtos.RecordingChatRequest,
 ) (*dtos.RecordingChatStreamResult, error) {
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	return s.InitiateRecordingChatStream(ctx, id, ownershipToken, req)
+	return s.initiateRecordingChatStreamWithRecord(ctx, doc, ownershipToken, req)
 }
 
 // CreateDocumentShareLink updates the public sharing state of a document owned by the authenticated user.
@@ -494,10 +515,11 @@ func (s *Service) CreateDocumentShareLink(ctx context.Context, id uuid.UUID, req
 	if req.IsShareEnabled == nil {
 		return nil, constants.ErrBadRequest
 	}
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	return s.ToggleRecordingShare(ctx, id, req)
+	return s.toggleRecordingShareWithRecord(ctx, doc, req)
 }
 
 // RegenerateDocumentSummary generates a new summary version for a document.
@@ -507,10 +529,11 @@ func (s *Service) RegenerateDocumentSummary(
 	ownershipToken string,
 	req dtos.RegenerateSummaryRequest,
 ) (*dtos.SummaryVersionResponse, error) {
-	if _, err := s.requireDocument(ctx, id); err != nil {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
 		return nil, err
 	}
-	return s.RegenerateSummary(ctx, id, ownershipToken, req)
+	return s.regenerateSummaryWithRecord(ctx, doc, ownershipToken, req)
 }
 
 func (s *Service) resolveActiveWorkspaceID(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {

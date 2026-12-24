@@ -37,6 +37,15 @@ func (s *Service) InitiateRecordingChatStream(
 		}
 		return nil, fmt.Errorf("failed to lookup recording: %w", err)
 	}
+	return s.initiateRecordingChatStreamWithRecord(ctx, rec, ownershipToken, req)
+}
+
+func (s *Service) initiateRecordingChatStreamWithRecord(
+	ctx context.Context,
+	rec *models.Recording,
+	ownershipToken string,
+	req dtos.RecordingChatRequest,
+) (*dtos.RecordingChatStreamResult, error) {
 
 	// Access verification: owner, matching ownership token, active guest session, or valid share token
 	policy := dtos.RecordingAccessPolicy{AllowShareToken: true}
@@ -697,11 +706,15 @@ func (s *Service) buildAttachedDocumentChunks(ctx context.Context, recID uuid.UU
 	if len(docIDs) == 0 {
 		return nil
 	}
+	segsByDoc, err := s.repo.ListTranscriptSegmentsByRecordingIDs(ctx, docIDs)
+	if err != nil {
+		return nil
+	}
 	var out []dtos.TranscriptChunkData
 	idx := startIdx
 	for _, docID := range docIDs {
-		segs, err := s.repo.ListTranscriptSegmentsByRecordingID(ctx, docID)
-		if err != nil || len(segs) == 0 {
+		segs := segsByDoc[docID]
+		if len(segs) == 0 {
 			continue
 		}
 		docChunks := ChunkModelSegments(segs, dtos.ChunkerConfig{

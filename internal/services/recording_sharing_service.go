@@ -38,6 +38,21 @@ func (s *Service) DeleteRecording(ctx context.Context, id uuid.UUID, ownershipTo
 		}
 		return fmt.Errorf("failed to retrieve recording: %w", err)
 	}
+	return s.deleteRecordingWithRecord(ctx, rec, ownershipToken...)
+}
+
+func (s *Service) deleteRecordingWithRecord(ctx context.Context, rec *models.Recording, ownershipToken ...string) error {
+	token := ""
+	if len(ownershipToken) > 0 {
+		token = ownershipToken[0]
+	}
+
+	isAuth := ctxmeta.IsAuthenticated(ctx)
+	_, hasUserID := ctxmeta.GetAuthUserID(ctx)
+	if token == "" && (!isAuth || !hasUserID) {
+		return constants.ErrUnauthorized
+	}
+	id := rec.ID
 
 	if !s.authorizeRecordingAccess(ctx, rec, token, dtos.RecordingAccessPolicy{}) {
 		if !isAuth || !hasUserID {
@@ -189,7 +204,7 @@ func (s *Service) ClaimBulkRecordings(ctx context.Context, req dtos.BulkClaimReq
 // ToggleRecordingShare updates the public sharing state of a recording owned by the authenticated user.
 func (s *Service) ToggleRecordingShare(ctx context.Context, id uuid.UUID, req dtos.ShareToggleRequest) (*dtos.ShareToggleResponse, error) {
 	isAuth := ctxmeta.IsAuthenticated(ctx)
-	userID, hasUserID := ctxmeta.GetAuthUserID(ctx)
+	_, hasUserID := ctxmeta.GetAuthUserID(ctx)
 	if !isAuth || !hasUserID {
 		return nil, constants.ErrUnauthorized
 	}
@@ -205,6 +220,20 @@ func (s *Service) ToggleRecordingShare(ctx context.Context, id uuid.UUID, req dt
 		}
 		return nil, fmt.Errorf("failed to retrieve recording: %w", err)
 	}
+	return s.toggleRecordingShareWithRecord(ctx, rec, req)
+}
+
+func (s *Service) toggleRecordingShareWithRecord(ctx context.Context, rec *models.Recording, req dtos.ShareToggleRequest) (*dtos.ShareToggleResponse, error) {
+	isAuth := ctxmeta.IsAuthenticated(ctx)
+	userID, hasUserID := ctxmeta.GetAuthUserID(ctx)
+	if !isAuth || !hasUserID {
+		return nil, constants.ErrUnauthorized
+	}
+
+	if req.IsShareEnabled == nil {
+		return nil, constants.ErrBadRequest
+	}
+	id := rec.ID
 
 	if rec.UserID == nil || *rec.UserID != userID {
 		return nil, constants.ErrForbidden

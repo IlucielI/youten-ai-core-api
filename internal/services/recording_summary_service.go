@@ -131,6 +131,10 @@ func (s *Service) RegenerateSummary(ctx context.Context, id uuid.UUID, ownership
 		}
 		return nil, fmt.Errorf("failed to lookup recording: %w", err)
 	}
+	return s.regenerateSummaryWithRecord(ctx, rec, ownershipToken, req)
+}
+
+func (s *Service) regenerateSummaryWithRecord(ctx context.Context, rec *models.Recording, ownershipToken string, req dtos.RegenerateSummaryRequest) (*dtos.SummaryVersionResponse, error) {
 
 	// Verify ownership (owner or ownership token).
 	if !s.authorizeRecordingAccess(ctx, rec, ownershipToken, dtos.RecordingAccessPolicy{}) {

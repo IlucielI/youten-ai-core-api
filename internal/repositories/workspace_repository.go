@@ -100,6 +100,25 @@ func (r *Repositories) FindWorkspaceMember(ctx context.Context, workspaceID, use
 	return &member, nil
 }
 
+// FindWorkspaceMembersByWorkspaceIDs finds membership records for a user across multiple workspaces.
+func (r *Repositories) FindWorkspaceMembersByWorkspaceIDs(ctx context.Context, workspaceIDs []uuid.UUID, userID uuid.UUID) (map[uuid.UUID]*models.WorkspaceMember, error) {
+	result := make(map[uuid.UUID]*models.WorkspaceMember, len(workspaceIDs))
+	if len(workspaceIDs) == 0 {
+		return result, nil
+	}
+	var members []models.WorkspaceMember
+	err := r.db.WithContext(ctx).
+		Where("workspace_id IN ? AND user_id = ?", workspaceIDs, userID).
+		Find(&members).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range members {
+		result[members[i].WorkspaceID] = &members[i]
+	}
+	return result, nil
+}
+
 // ListWorkspaceMembers lists all members of a workspace with user details preloaded.
 func (r *Repositories) ListWorkspaceMembers(ctx context.Context, workspaceID uuid.UUID) ([]models.WorkspaceMember, error) {
 	var members []models.WorkspaceMember
@@ -133,4 +152,30 @@ func (r *Repositories) CountWorkspaceMembers(ctx context.Context, workspaceID uu
 		Where("workspace_id = ?", workspaceID).
 		Count(&count).Error
 	return count, err
+}
+
+// CountWorkspaceMembersByWorkspaceIDs returns active member counts keyed by workspace ID.
+func (r *Repositories) CountWorkspaceMembersByWorkspaceIDs(ctx context.Context, workspaceIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
+	counts := make(map[uuid.UUID]int64, len(workspaceIDs))
+	if len(workspaceIDs) == 0 {
+		return counts, nil
+	}
+	type wsCountRow struct {
+		WorkspaceID uuid.UUID `gorm:"column:workspace_id"`
+		Total       int64     `gorm:"column:total"`
+	}
+	var rows []wsCountRow
+	err := r.db.WithContext(ctx).
+		Model(&models.WorkspaceMember{}).
+		Select("workspace_id, COUNT(*) AS total").
+		Where("workspace_id IN ?", workspaceIDs).
+		Group("workspace_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.WorkspaceID] = row.Total
+	}
+	return counts, nil
 }

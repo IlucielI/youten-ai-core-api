@@ -30,6 +30,11 @@ func (s *Service) GetRecordingDetail(ctx context.Context, id uuid.UUID, ownershi
 		}
 		return nil, fmt.Errorf("failed to lookup recording: %w", err)
 	}
+	return s.getRecordingDetailWithRecord(ctx, rec, ownershipToken)
+}
+
+func (s *Service) getRecordingDetailWithRecord(ctx context.Context, rec *models.Recording, ownershipToken string) (*dtos.RecordingDetailResponse, error) {
+	id := rec.ID
 
 	// Ownership verification: owner, ownership token, or active share token.
 	if !s.authorizeRecordingAccess(ctx, rec, ownershipToken, dtos.RecordingAccessPolicy{AllowShareToken: true}) {
@@ -310,6 +315,11 @@ func (s *Service) GetRecordingProgress(ctx context.Context, id uuid.UUID, owners
 		}
 		return nil, nil, nil, fmt.Errorf("failed to lookup recording: %w", err)
 	}
+	return s.getRecordingProgressWithRecord(ctx, rec, ownershipToken)
+}
+
+func (s *Service) getRecordingProgressWithRecord(ctx context.Context, rec *models.Recording, ownershipToken string) (*sse.ProgressEvent, <-chan sse.ProgressEvent, func(), error) {
+	id := rec.ID
 
 	// Ownership verification: owner, ownership token, or active share token.
 	if !s.authorizeRecordingAccess(ctx, rec, ownershipToken, dtos.RecordingAccessPolicy{AllowShareToken: true}) {

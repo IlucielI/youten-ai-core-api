@@ -404,6 +404,61 @@ routes:
     handler: UploadDocument
     auth: true
 
+  # List and filter the authenticated user's documents.
+  - method: GET
+    path: /v1/documents
+    handler: ListDocuments
+    auth: true
+
+  # Retrieve document detail and extracted content.
+  - method: GET
+    path: /v1/documents/:id
+    handler: GetDocumentDetail
+    optional_auth: true
+
+  # Delete a document.
+  - method: DELETE
+    path: /v1/documents/:id
+    handler: DeleteDocument
+    auth: true
+
+  # Stream real-time document processing progress via SSE.
+  - method: GET
+    path: /v1/documents/:id/progress
+    handler: StreamDocumentProgress
+    optional_auth: true
+
+  # Smart retry of a failed document extraction pipeline.
+  - method: POST
+    path: /v1/documents/:id/retry
+    handler: RetryDocument
+    optional_auth: true
+
+  # Move a document into a folder (or unassign).
+  - method: PATCH
+    path: /v1/documents/:id/folder
+    handler: MoveDocumentFolder
+    auth: true
+
+  # Interactive grounded RAG AI chat for a document with SSE streaming.
+  - method: POST
+    path: /v1/documents/:id/chat
+    handler: InitiateDocumentChatStream
+    optional_auth: true
+
+  # Toggle a document's public read-only share link.
+  - method: POST
+    path: /v1/documents/:id/share
+    handler: CreateDocumentShareLink
+    auth: true
+    permission: "recordings:share"
+
+  # Regenerate the document summary with a new template/angle.
+  - method: POST
+    path: /v1/documents/:id/regenerate
+    handler: RegenerateDocumentSummary
+    optional_auth: true
+
   # Generate a temporary presigned download URL for a document.
   - method: GET
     path: /v1/documents/:id/download

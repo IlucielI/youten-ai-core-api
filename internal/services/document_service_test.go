@@ -311,3 +311,139 @@ func TestService_ChatStream_IncludesAttachedDocumentChunks(t *testing.T) {
 		t.Fatalf("expected attached document chunk in prompt, got: %s", capturedUserPrompt)
 	}
 }
+
+func TestService_ListDocuments_ForcesItemTypeDocument(t *testing.T) {
+	svc, mock, _, _ := setupRecordingTestService(t)
+	userID := uuid.New()
+	wsID := uuid.New()
+	docID := uuid.New()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID})
+	ctx = ctxmeta.WithWorkspaceID(ctx, wsID)
+
+	mock.ExpectQuery(`SELECT \* FROM "workspace_members" WHERE \(workspace_id = \$1 AND user_id = \$2\) AND "workspace_members"\."deleted_at" IS NULL.*LIMIT \$3`).
+		WithArgs(wsID, userID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "workspace_id", "user_id", "role"}).
+			AddRow(uuid.New(), wsID, userID, string(constants.WorkspaceRoleMember)))
+
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "recordings" WHERE user_id = \$1 AND item_type = \$2 AND \(\(workspace_id = \$3 OR workspace_id IS NULL\)\) AND "recordings"\."deleted_at" IS NULL`).
+		WithArgs(userID, constants.RecordingItemTypeDocument, wsID).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE user_id = \$1 AND item_type = \$2 AND \(\(workspace_id = \$3 OR workspace_id IS NULL\)\) AND "recordings"\."deleted_at" IS NULL ORDER BY created_at DESC LIMIT \$4`).
+		WithArgs(userID, constants.RecordingItemTypeDocument, wsID, 20).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "item_type"}).
+			AddRow(docID, "Product Spec.pdf", constants.RecordingItemTypeDocument))
+
+	// Even if caller passes ItemType = RECORDING, ListDocuments must force DOCUMENT.
+	resp, err := svc.ListDocuments(ctx, dtos.RecordingFilterQuery{
+		ItemType: constants.RecordingItemTypeRecording,
+		Limit:    20,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.Pagination.TotalItems != 1 || len(resp.Items) != 1 || resp.Items[0].ID != docID.String() {
+		t.Fatalf("unexpected ListDocuments response: %+v", resp)
+	}
+}
+
+func TestService_DedicatedDocumentEndpoints_RejectRecordingID(t *testing.T) {
+	userID := uuid.New()
+	recID := uuid.New()
+	ctx := ctxmeta.WithAuthUser(context.Background(), ctxmeta.AuthUser{UserID: userID})
+
+	expectRecordingRow := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1`).
+			WithArgs(recID, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "item_type"}).
+				AddRow(recID, userID, constants.RecordingItemTypeRecording))
+	}
+
+	t.Run("GetDocumentDetail returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		_, err := svc.GetDocumentDetail(ctx, recID, "")
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("DeleteDocument returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		err := svc.DeleteDocument(ctx, recID)
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("GetDocumentProgress returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		_, _, _, err := svc.GetDocumentProgress(ctx, recID, "")
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("RetryDocument returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		_, err := svc.RetryDocument(ctx, recID, "")
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("MoveDocumentFolder returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		err := svc.MoveDocumentFolder(ctx, recID, dtos.MoveRecordingRequest{})
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("InitiateDocumentChatStream returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		_, err := svc.InitiateDocumentChatStream(ctx, recID, "", dtos.RecordingChatRequest{Message: "hello"})
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("CreateDocumentShareLink returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		enabled := true
+		_, err := svc.CreateDocumentShareLink(ctx, recID, dtos.ShareToggleRequest{IsShareEnabled: &enabled})
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("RegenerateDocumentSummary returns ErrNotFound for RECORDING", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		expectRecordingRow(mock)
+		_, err := svc.RegenerateDocumentSummary(ctx, recID, "", dtos.RegenerateSummaryRequest{})
+		if !errors.Is(err, constants.ErrNotFound) {
+			t.Fatalf("expected ErrNotFound, got %v", err)
+		}
+	})
+
+	t.Run("RetryDocument rejects read-only share token with ErrForbidden", func(t *testing.T) {
+		svc, mock, _, _ := setupRecordingTestService(t)
+		docID := uuid.New()
+		shareToken := "public-share-token"
+		mock.ExpectQuery(`SELECT \* FROM "recordings" WHERE id = \$1`).
+			WithArgs(docID, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "item_type", "is_share_enabled", "share_token"}).
+				AddRow(docID, userID, constants.RecordingItemTypeDocument, true, shareToken))
+
+		_, err := svc.RetryDocument(context.Background(), docID, shareToken)
+		if !errors.Is(err, constants.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden for share token on RetryDocument, got %v", err)
+		}
+	})
+}

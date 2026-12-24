@@ -1920,6 +1920,165 @@ paths:
               schema:
                 type: string
 
+  /v1/documents:
+    get:
+      tags: [Recordings]
+      summary: List Documents
+      description: Lists and filters standalone documents in the active workspace.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Documents retrieved successfully
+
+  /v1/documents/{id}:
+    get:
+      tags: [Recordings]
+      summary: Get Document Detail
+      description: Retrieves document detail, extracted segments, and active summary.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document detail retrieved successfully
+        '404':
+          description: Document not found
+    delete:
+      tags: [Recordings]
+      summary: Delete Document
+      description: Soft-deletes a document and cleans up its S3 artifacts.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document deleted successfully
+        '404':
+          description: Document not found
+
+  /v1/documents/{id}/progress:
+    get:
+      tags: [Recordings]
+      summary: Stream Document Progress
+      description: Streams real-time document extraction and summarization progress via SSE.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: SSE stream opened
+        '404':
+          description: Document not found
+
+  /v1/documents/{id}/retry:
+    post:
+      tags: [Recordings]
+      summary: Retry Document Pipeline
+      description: Retries a failed document extraction or summarization stage.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document pipeline retry initiated successfully
+        '404':
+          description: Document not found
+
+  /v1/documents/{id}/folder:
+    patch:
+      tags: [Recordings]
+      summary: Move Document Folder
+      description: Moves a document into a folder or unassigns it.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document moved successfully
+        '404':
+          description: Document not found
+
+  /v1/documents/{id}/chat:
+    post:
+      tags: [Recordings]
+      summary: Stream Document Chat
+      description: Interactive grounded RAG AI chat for a document with SSE streaming.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: SSE chat stream opened
+        '404':
+          description: Document not found
+
+  /v1/documents/{id}/share:
+    post:
+      tags: [Recordings]
+      summary: Toggle Document Share Link
+      description: Toggles public read-only sharing on or off for a document.
+      security:
+        - BearerAuth: [recordings:share]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document share settings updated successfully
+        '404':
+          description: Document not found
+
+  /v1/documents/{id}/regenerate:
+    post:
+      tags: [Recordings]
+      summary: Regenerate Document Summary
+      description: Regenerates the document summary with a new template or custom angle.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document summary regenerated successfully
+        '404':
+          description: Document not found
+
   /v1/documents/upload:
     post:
       tags: [Recordings]

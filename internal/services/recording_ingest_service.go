@@ -512,6 +512,10 @@ func (s *Service) RetryRecordingPipeline(ctx context.Context, id uuid.UUID, owne
 		}
 		return nil, fmt.Errorf("failed to lookup recording: %w", err)
 	}
+	return s.retryRecordingPipelineWithRecord(ctx, rec, ownershipToken)
+}
+
+func (s *Service) retryRecordingPipelineWithRecord(ctx context.Context, rec *models.Recording, ownershipToken string) (*dtos.RetryRecordingResponse, error) {
 
 	// 1. Ownership verification: owner, ownership token, or active share token.
 	if !s.authorizeRecordingAccess(ctx, rec, ownershipToken, dtos.RecordingAccessPolicy{AllowShareToken: true}) {

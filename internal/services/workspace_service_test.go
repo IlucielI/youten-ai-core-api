@@ -70,17 +70,17 @@ func TestService_ListUserWorkspaces(t *testing.T) {
 			AddRow(wsID, "My Team", "my-team", "team", userID, time.Now(), time.Now(), nil)
 		memberRows := sqlmock.NewRows([]string{"id", "workspace_id", "user_id", "role", "created_at", "updated_at", "deleted_at"}).
 			AddRow(uuid.New(), wsID, userID, "owner", time.Now(), time.Now(), nil)
-		countRows := sqlmock.NewRows([]string{"count"}).AddRow(3)
+		countRows := sqlmock.NewRows([]string{"workspace_id", "total"}).AddRow(wsID, 3)
 
 		mock.ExpectQuery(`SELECT .+ FROM "workspaces" INNER JOIN workspace_members ON workspace_members\.workspace_id = workspaces\.id`).
 			WithArgs(userID).
 			WillReturnRows(wsRows)
 
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "workspace_members" WHERE (workspace_id = $1 AND user_id = $2) AND "workspace_members"."deleted_at" IS NULL`)).
-			WithArgs(wsID, userID, 1).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "workspace_members" WHERE (workspace_id IN ($1) AND user_id = $2) AND "workspace_members"."deleted_at" IS NULL`)).
+			WithArgs(wsID, userID).
 			WillReturnRows(memberRows)
 
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT count(*) FROM "workspace_members" WHERE workspace_id = $1 AND "workspace_members"."deleted_at" IS NULL`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT workspace_id, COUNT(*) AS total FROM "workspace_members" WHERE workspace_id IN ($1) AND "workspace_members"."deleted_at" IS NULL GROUP BY "workspace_id"`)).
 			WithArgs(wsID).
 			WillReturnRows(countRows)
 

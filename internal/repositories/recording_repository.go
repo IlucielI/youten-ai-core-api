@@ -395,6 +395,34 @@ func (r *Repositories) CountUserRecordingsToday(ctx context.Context, userID uuid
 	return count, err
 }
 
+// CountUsersRecordingsToday counts how many recordings each user has created since the beginning of the current UTC day.
+func (r *Repositories) CountUsersRecordingsToday(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]int64, error) {
+	counts := make(map[uuid.UUID]int64, len(userIDs))
+	if len(userIDs) == 0 {
+		return counts, nil
+	}
+	now := time.Now().UTC()
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	type userCountRow struct {
+		UserID uuid.UUID `gorm:"column:user_id"`
+		Total  int64     `gorm:"column:total"`
+	}
+	var rows []userCountRow
+	err := r.db.WithContext(ctx).Model(&models.Recording{}).
+		Select("user_id, COUNT(*) AS total").
+		Where("user_id IN ? AND created_at >= ?", userIDs, startOfDay).
+		Group("user_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.UserID] = row.Total
+	}
+	return counts, nil
+}
+
 // CountGuestRecordingsToday counts how many recordings a guest IP has created since the beginning of the current UTC day.
 func (r *Repositories) CountGuestRecordingsToday(ctx context.Context, guestIP string) (int64, error) {
 	now := time.Now().UTC()

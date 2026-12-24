@@ -92,10 +92,12 @@ func (s *Service) CreateInlineComment(ctx context.Context, id uuid.UUID, ownersh
 }
 
 func (s *Service) processCommentMentions(ctx context.Context, rec *models.Recording, commentID uuid.UUID, explicitUserIDs []uuid.UUID, commentText string) []models.CommentMention {
-	uniqueIDs := make(map[uuid.UUID]bool)
+	seen := make(map[uuid.UUID]bool, len(explicitUserIDs))
+	uniqueIDs := make([]uuid.UUID, 0, len(explicitUserIDs))
 	for _, uid := range explicitUserIDs {
-		if uid != uuid.Nil {
-			uniqueIDs[uid] = true
+		if uid != uuid.Nil && !seen[uid] {
+			seen[uid] = true
+			uniqueIDs = append(uniqueIDs, uid)
 		}
 	}
 
@@ -103,10 +105,15 @@ func (s *Service) processCommentMentions(ctx context.Context, rec *models.Record
 		return nil
 	}
 
+	usersByID, err := s.repo.FindUsersByIDs(ctx, uniqueIDs)
+	if err != nil {
+		return nil
+	}
+
 	var mentions []models.CommentMention
-	for uid := range uniqueIDs {
-		user, err := s.repo.FindUserByID(ctx, uid)
-		if err != nil || user == nil {
+	for _, uid := range uniqueIDs {
+		user := usersByID[uid]
+		if user == nil {
 			continue
 		}
 		mentions = append(mentions, models.CommentMention{

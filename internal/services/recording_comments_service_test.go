@@ -127,9 +127,9 @@ func TestService_CreateInlineComment_Success_WithMentions(t *testing.T) {
 			AddRow(commentID, time.Now(), time.Now()))
 	mock.ExpectCommit()
 
-	// FindUserByID for mentioned user
-	mock.ExpectQuery(`SELECT \* FROM "users" WHERE id = \$1 AND "users"\."deleted_at" IS NULL.*LIMIT \$2`).
-		WithArgs(mentionedUserID, 1).
+	// FindUsersByIDs for mentioned user
+	mock.ExpectQuery(`SELECT \* FROM "users" WHERE id IN \(\$1\) AND "users"\."deleted_at" IS NULL`).
+		WithArgs(mentionedUserID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "full_name"}).
 			AddRow(mentionedUserID, "bob@example.com", "Bob Smith"))
 

@@ -66,15 +66,12 @@ func TestService_AdminListUsers(t *testing.T) {
 				AddRow(userID1, "alice@example.com", "Alice Admin", constants.UserStatusActive, nil, true, now).
 				AddRow(userID2, "bob@example.com", "Bob Worker", constants.UserStatusActive, overrideQuota, false, now))
 
-		// 3. CountUserRecordingsToday for user 1
-		mock.ExpectQuery(`SELECT count\(\*\) FROM "recordings"`).
-			WithArgs(userID1, sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
-
-		// 4. CountUserRecordingsToday for user 2
-		mock.ExpectQuery(`SELECT count\(\*\) FROM "recordings"`).
-			WithArgs(userID2, sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
+		// 3. Batch CountUsersRecordingsToday for both users
+		mock.ExpectQuery(`SELECT user_id, COUNT\(\*\) AS total FROM "recordings"`).
+			WithArgs(userID1, userID2, sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "total"}).
+				AddRow(userID1, 3).
+				AddRow(userID2, 5))
 
 		resp, err := svc.AdminListUsers(context.Background(), dtos.AdminUserListQuery{
 			Search: "example",

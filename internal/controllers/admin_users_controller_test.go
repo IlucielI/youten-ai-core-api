@@ -36,9 +36,9 @@ func TestControllers_AdminListUsers(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"id", "email", "full_name", "status", "daily_quota_override", "email_verified", "created_at"}).
 				AddRow(userID, "testuser@example.com", "Test User", constants.UserStatusActive, nil, true, now))
 
-		mock.ExpectQuery(`SELECT count\(\*\) FROM "recordings"`).
+		mock.ExpectQuery(`SELECT user_id, COUNT\(\*\) AS total FROM "recordings"`).
 			WithArgs(userID, sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "total"}).AddRow(userID, 1))
 
 		r := gin.New()
 		r.GET("/v1/admin/users", ctrls.AdminListUsers)

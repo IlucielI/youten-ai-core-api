@@ -68,16 +68,30 @@ func (s *Service) ListUserWorkspaces(ctx context.Context) ([]dtos.WorkspaceRespo
 		workspaces = s.autoProvisionPersonalWorkspaceSlice(ctx, userID)
 	}
 
+	wsIDs := make([]uuid.UUID, 0, len(workspaces))
+	for _, ws := range workspaces {
+		wsIDs = append(wsIDs, ws.ID)
+	}
+
+	membersByWS, err := s.repo.FindWorkspaceMembersByWorkspaceIDs(ctx, wsIDs, userID)
+	if err != nil {
+		return nil, s.wrapError(ctx, fmt.Errorf("failed to find workspace memberships: %w", err))
+	}
+
+	countsByWS, countErr := s.repo.CountWorkspaceMembersByWorkspaceIDs(ctx, wsIDs)
+
 	res := make([]dtos.WorkspaceResponse, 0, len(workspaces))
 	for _, ws := range workspaces {
-		member, err := s.repo.FindWorkspaceMember(ctx, ws.ID, userID)
-		if err != nil {
+		member := membersByWS[ws.ID]
+		if member == nil {
 			continue
 		}
 
-		count, err := s.repo.CountWorkspaceMembers(ctx, ws.ID)
-		if err != nil {
-			count = 1
+		count := int64(1)
+		if countErr == nil {
+			if c, ok := countsByWS[ws.ID]; ok {
+				count = c
+			}
 		}
 
 		res = append(res, dtos.WorkspaceResponse{

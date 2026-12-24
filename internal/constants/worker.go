@@ -15,15 +15,10 @@ const (
 	TopicRecordingFailed     = "recording.failed"
 
 	// Document processing domain events
-	TopicDocumentUploaded = "document.uploaded"
-	TopicDocumentExtract  = "document.extract"
-	QueueDocumentExtract  = "document.extract"
+	TopicDocumentExtract = "document.extract"
 
 	// Administrative domain events
 	TopicAdminAuditLog = "admin.audit.created"
-
-	// Domain event alias
-	DomainEventRecordingCreated = TopicRecordingUploaded
 
 	// Dead-letter and fallback pipeline queue/topic identifiers
 	QueueRecordingDLQ    = "recording.dlq"

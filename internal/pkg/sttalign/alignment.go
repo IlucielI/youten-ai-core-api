@@ -14,34 +14,13 @@ import (
 
 var (
 	// Regex matching acoustic reference line: "Speaker X [0.00s - 10.00s]: text"
-	acousticLineRegex = regexp.MustCompile(`(?i)^(?:\[)?(Speaker\s*\w+|Pembicara\s*\w+)(?:\])?\s*\[\s*([\d\.]+)\s*s?\s*-\s*([\d\.]+)\s*s?\]\s*:\s*(.*)$`)
+	acousticLineRegex = regexp.MustCompile(`(?i)^(?:\[)?(Speaker\s*\w+)(?:\])?\s*\[\s*([\d\.]+)\s*s?\s*-\s*([\d\.]+)\s*s?\]\s*:\s*(.*)$`)
 
-	// Regex matching various speaker label formats: SPEAKER_00, speaker_0, Pembicara 1, 0, etc.
-	speakerNumRegex = regexp.MustCompile(`(?i)^(?:\[)?(?:speaker|pembicara)?[\s\-_]*(\d+)(?:\])?$`)
-
-	// Non-speech and music noise tokens frequently hallucinated by ASR
-	nonSpeechTokens = map[string]bool{
-		"musik":            true,
-		"music":            true,
-		"instrumental":     true,
-		"background music": true,
-		"intro":            true,
-		"outro":            true,
-		"applause":         true,
-		"tepuk tangan":     true,
-		"laughter":         true,
-		"tertawa":          true,
-		"tawa":             true,
-		"hening":           true,
-		"silence":          true,
-		"...":              true,
-		"....":             true,
-		"batuk":            true,
-		"cough":            true,
-	}
+	// Regex matching various speaker label formats: SPEAKER_00, speaker_0, [Speaker 1], 0, etc.
+	speakerNumRegex = regexp.MustCompile(`(?i)^(?:\[)?(?:speaker)?[\s\-_]*(\d+)(?:\])?$`)
 )
 
-// NormalizeSpeakerLabel standardizes diverse speaker formats (SPEAKER_00, speaker_0, Pembicara 1, 0)
+// NormalizeSpeakerLabel standardizes diverse speaker formats (SPEAKER_00, speaker_0, [Speaker 1], 0)
 // into canonical "Speaker N" format.
 func NormalizeSpeakerLabel(raw string) string {
 	trimmed := strings.TrimSpace(raw)
@@ -772,25 +751,22 @@ func FilterHallucinationsAndNoise(segments []dtos.SegmentResult) []dtos.SegmentR
 	return filtered
 }
 
-// IsNonSpeechToken checks if the text represents music, applause, or non-speech noise.
+// IsNonSpeechToken checks if the text represents a language-agnostic non-speech marker
+// (empty/punctuation-only text or a bracketed/parenthesized annotation like [...] or (...)).
 func IsNonSpeechToken(text string) bool {
-	clean := strings.ToLower(strings.TrimSpace(text))
+	clean := strings.TrimSpace(text)
 	if clean == "" {
 		return true
 	}
-	bare := strings.Trim(clean, "[]() \t\n\r")
-	if bare == "" || nonSpeechTokens[bare] {
+	if strings.Trim(clean, "[]().,!?-… \t\n\r") == "" {
 		return true
 	}
-	// Check bracketed markers e.g. [musik piano], [applause], (tertawa), [tepuk tangan penonton]
-	if (strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]")) ||
-		(strings.HasPrefix(clean, "(") && strings.HasSuffix(clean, ")")) {
-		inner := strings.Trim(clean[1:len(clean)-1], "[]() \t\n\r")
-		for token := range nonSpeechTokens {
-			if strings.Contains(inner, token) {
-				return true
-			}
-		}
+	// Bracketed or parenthesized annotations are non-speech acoustic/event markers.
+	if strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]") {
+		return true
+	}
+	if strings.HasPrefix(clean, "(") && strings.HasSuffix(clean, ")") {
+		return true
 	}
 	return false
 }
@@ -948,23 +924,6 @@ func BuildSegmentsFromWords(words []dtos.WordResult, maxPauseSeconds float64, ma
 	flushCurrent()
 
 	return segments
-}
-
-// IsAnswerPrefix is deprecated and retained only for backward compatibility.
-func IsAnswerPrefix(text string) bool {
-	return false
-}
-
-// IsCandidateIdentityMarker is deprecated and retained only for backward compatibility.
-// Conversational context and role resolution is handled dynamically by LLM prompts.
-func IsCandidateIdentityMarker(text string) bool {
-	return false
-}
-
-// IsInterviewerPromptMarker is deprecated and retained only for backward compatibility.
-// Conversational context and role resolution is handled dynamically by LLM prompts.
-func IsInterviewerPromptMarker(text string) bool {
-	return false
 }
 
 // DetectCompoundDialogueSplitPoints returns character indices where sentence punctuation boundaries occur.

@@ -120,9 +120,7 @@ const (
 	DefaultBotPlatform    = "google_meet"
 	DefaultBotCompanySize = "1-10"
 
-	WaitlistStatusPending  = "PENDING"
-	WaitlistStatusApproved = "APPROVED"
-	WaitlistStatusRejected = "REJECTED"
+	WaitlistStatusPending = "PENDING"
 )
 
 // Recording item types.
@@ -155,7 +153,6 @@ const (
 	BotSessionStatusRecording    = "RECORDING"
 	BotSessionStatusCompleted    = "COMPLETED"
 	BotSessionStatusFailed       = "FAILED"
-	BotSessionStatusCancelled    = "CANCELLED"
 )
 
 // Highlight origin sources.
@@ -167,7 +164,6 @@ const (
 // Notification types for in-app milestone alerts and system notifications.
 const (
 	NotificationTypeRecordingCompleted = "RECORDING_COMPLETED"
-	NotificationTypeRecordingFailed    = "RECORDING_FAILED"
 )
 
 // ExportFormat enumerates the supported MOM/transcript export formats.

@@ -18,10 +18,10 @@ func TestNormalizeSpeakerLabel(t *testing.T) {
 		{"speaker_0", "Speaker 0"},
 		{"speaker 2", "Speaker 2"},
 		{"[Speaker 3]", "Speaker 3"},
+		{"[speaker-2]", "Speaker 2"},
 		{"0", "Speaker 0"},
 		{"1", "Speaker 1"},
-		{"Pembicara 0", "Speaker 0"},
-		{"Pembicara 2", "Speaker 2"},
+		{"Speaker 0", "Speaker 0"},
 		{"Caesar", "Caesar"},
 		{"Putri", "Putri"},
 		{"", "Speaker 0"},
@@ -919,19 +919,5 @@ func TestSplitCompoundDialogue_MultilingualEnglishMeeting(t *testing.T) {
 	}
 	if split[1].SpeakerLabel != "Speaker 2" {
 		t.Errorf("expected second turn to be Speaker 2, got %q", split[1].SpeakerLabel)
-	}
-}
-
-func TestDeprecatedLanguageHeuristics_SafelyDisabled(t *testing.T) {
-	// Language heuristics are strictly forbidden by Section 3.7.
-	// Verify that deprecated legacy stubs safely return false.
-	if sttalign.IsCandidateIdentityMarker("Perkenalkan nama saya Budi.") {
-		t.Errorf("expected deprecated IsCandidateIdentityMarker to return false")
-	}
-	if sttalign.IsInterviewerPromptMarker("Apakah anda bersedia?") {
-		t.Errorf("expected deprecated IsInterviewerPromptMarker to return false")
-	}
-	if sttalign.IsAnswerPrefix("Ya, saya bersedia") {
-		t.Errorf("expected deprecated IsAnswerPrefix to return false")
 	}
 }

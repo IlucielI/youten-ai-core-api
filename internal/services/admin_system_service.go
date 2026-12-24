@@ -76,17 +76,17 @@ func (s *Service) AdminResolveReport(ctx context.Context, meta dtos.AdminActionM
 
 	var status string
 	switch req.Action {
-	case "DISMISS":
-		status = "dismissed"
-	case "SUSPEND_RECORDING":
-		status = "resolved"
+	case constants.ReportActionDismiss:
+		status = constants.ReportStatusDismissed
+	case constants.ReportActionSuspendRecording:
+		status = constants.ReportStatusResolved
 		if report.RecordingID != uuid.Nil {
 			if err := s.repo.UpdateRecordingShareSettings(ctx, report.RecordingID, false, nil); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, s.wrapError(ctx, err)
 			}
 		}
-	case "BAN_USER":
-		status = "resolved"
+	case constants.ReportActionBanUser:
+		status = constants.ReportStatusResolved
 		if report.Recording != nil && report.Recording.UserID != nil {
 			if err := s.repo.UpdateUserStatus(ctx, *report.Recording.UserID, models.UserStatusSuspended); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, s.wrapError(ctx, err)

@@ -125,32 +125,11 @@ func (s *Service) UpdateFolder(ctx context.Context, workspaceID, folderID uuid.U
 	}
 
 	if req.ParentID != nil {
-		if *req.ParentID == folderID {
-			return nil, constants.ErrCircularFolderReference
+		resolvedParentID, err := s.resolveFolderParentUpdate(ctx, workspaceID, folderID, *req.ParentID)
+		if err != nil {
+			return nil, err
 		}
-		if *req.ParentID != uuid.Nil {
-			isDesc, err := s.repo.IsDescendantOf(ctx, folderID, *req.ParentID)
-			if err != nil {
-				return nil, err
-			}
-			if isDesc {
-				return nil, constants.ErrCircularFolderReference
-			}
-
-			parent, err := s.repo.FindFolderByID(ctx, *req.ParentID)
-			if err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil, constants.ErrFolderNotFound
-				}
-				return nil, err
-			}
-			if parent.WorkspaceID != workspaceID {
-				return nil, constants.ErrFolderNotFound
-			}
-			folder.ParentID = req.ParentID
-		} else {
-			folder.ParentID = nil
-		}
+		folder.ParentID = resolvedParentID
 	}
 
 	if req.Name != nil && *req.Name != "" {
@@ -180,6 +159,35 @@ func (s *Service) UpdateFolder(ctx context.Context, workspaceID, folderID uuid.U
 		CreatedAt:   folder.CreatedAt,
 		UpdatedAt:   folder.UpdatedAt,
 	}, nil
+}
+
+func (s *Service) resolveFolderParentUpdate(ctx context.Context, workspaceID, folderID, parentID uuid.UUID) (*uuid.UUID, error) {
+	if parentID == folderID {
+		return nil, constants.ErrCircularFolderReference
+	}
+	if parentID == uuid.Nil {
+		return nil, nil
+	}
+
+	isDesc, err := s.repo.IsDescendantOf(ctx, folderID, parentID)
+	if err != nil {
+		return nil, err
+	}
+	if isDesc {
+		return nil, constants.ErrCircularFolderReference
+	}
+
+	parent, err := s.repo.FindFolderByID(ctx, parentID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, constants.ErrFolderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if parent.WorkspaceID != workspaceID {
+		return nil, constants.ErrFolderNotFound
+	}
+	return &parentID, nil
 }
 
 // DeleteFolder removes a folder from the workspace.

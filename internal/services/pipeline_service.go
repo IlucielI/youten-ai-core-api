@@ -1983,28 +1983,7 @@ func pruneGhostSpeakers(segments []dtos.SegmentResult, rosterMap map[string]dtos
 	}
 
 	if len(ghosts) > 0 {
-		for i := range segments {
-			lbl := strings.TrimSpace(segments[i].SpeakerLabel)
-			if ghosts[lbl] {
-				targetLabel := ""
-				targetName := ""
-				if i > 0 && i < len(segments)-1 && segments[i-1].SpeakerLabel == segments[i+1].SpeakerLabel && !ghosts[segments[i-1].SpeakerLabel] {
-					targetLabel = segments[i-1].SpeakerLabel
-					targetName = segments[i-1].SpeakerName
-				} else if i > 0 && !ghosts[segments[i-1].SpeakerLabel] {
-					targetLabel = segments[i-1].SpeakerLabel
-					targetName = segments[i-1].SpeakerName
-				} else if i < len(segments)-1 && !ghosts[segments[i+1].SpeakerLabel] {
-					targetLabel = segments[i+1].SpeakerLabel
-					targetName = segments[i+1].SpeakerName
-				}
-
-				if targetLabel != "" {
-					segments[i].SpeakerLabel = targetLabel
-					segments[i].SpeakerName = targetName
-				}
-			}
-		}
+		reassignGhostSegments(segments, ghosts)
 	}
 
 	// Canonical name propagation from rosterMap to all segments
@@ -2085,33 +2064,7 @@ func (s *Service) diarizeAndCorrectSegmentsWithLLM(ctx context.Context, segments
 	}
 
 	// Pre-seed roster with verified visual speaker names (keyed directly by acoustic label)
-	if rawVis, ok := analyticsMap["visual_speakers"]; ok {
-		if visBytes, err := json.Marshal(rawVis); err == nil {
-			var visMap map[string]string
-			if err := json.Unmarshal(visBytes, &visMap); err == nil {
-				keys := make([]string, 0, len(visMap))
-				for k := range visMap {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				for _, lbl := range keys {
-					name := strings.TrimSpace(visMap[lbl])
-					if name != "" && !isGenericSpeakerLabel(name) {
-						if existing, exists := rosterMap[lbl]; exists {
-							existing.Name = name
-							rosterMap[lbl] = existing
-						} else {
-							rosterMap[lbl] = dtos.SpeakerRosterItem{
-								Label: lbl,
-								Name:  name,
-								Role:  "Participant",
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+	seedRosterFromVisualSpeakers(analyticsMap, rosterMap)
 
 	systemPrompt, err := templates.DefaultDiarizeSystemPrompt()
 	if err != nil {
@@ -2216,7 +2169,7 @@ func (s *Service) diarizeAndCorrectSegmentsWithLLM(ctx context.Context, segments
 	roleConsistent := sttalign.EnforceDialogueRoleConsistency(segments)
 	for i := range segments {
 		// Preserve trusted acoustic diarization evidence.
-		if segments[i].AcousticConfidence >= 0.70 && segments[i].AcousticSpeaker != "" && !sttalign.IsCandidateIdentityMarker(segments[i].Text) {
+		if segments[i].AcousticConfidence >= 0.70 && segments[i].AcousticSpeaker != "" {
 			continue
 		}
 		segments[i] = roleConsistent[i]
@@ -2387,31 +2340,7 @@ func (s *Service) processDiarizationChunk(
 
 	var items []correctedItem
 	if err := json.Unmarshal([]byte(cleanJSON), &items); err != nil {
-		var labelMap map[string]string
-		if mapErr := json.Unmarshal([]byte(cleanJSON), &labelMap); mapErr == nil {
-			out := make([]dtos.SegmentResult, len(fallback))
-			copy(out, fallback)
-			for idx := job.startIdx; idx < job.endIdx; idx++ {
-				key := strconv.Itoa(idx)
-				relKey := strconv.Itoa(idx - job.startIdx)
-				val, ok := labelMap[key]
-				if !ok {
-					val, ok = labelMap[relKey]
-				}
-				if ok && strings.TrimSpace(val) != "" {
-					rosterMu.RLock()
-					lbl, name := sttalign.ResolveSpeakerLabelAndName(val, "", rosterMap)
-					rosterMu.RUnlock()
-					relIdx := idx - job.startIdx
-					if !sttalign.IsAcousticallyAnchored(out[relIdx], lbl) {
-						out[relIdx].SpeakerLabel = lbl
-						out[relIdx].SpeakerName = name
-					}
-				}
-			}
-			return out
-		}
-		return fallback
+		return applyLabelMapFallback(cleanJSON, job, fallback, rosterMap, rosterMu)
 	}
 
 	hasAbsoluteIndex := false
@@ -2499,45 +2428,142 @@ func extractExternalRosterFromAnalytics(analytics models.JSONMap) []string {
 
 	var names []string
 	seen := make(map[string]bool)
+	appendUnique := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || seen[trimmed] || isGenericSpeakerLabel(trimmed) {
+			return
+		}
+		names = append(names, trimmed)
+		seen[trimmed] = true
+	}
 
-	// 1. Check meeting_participants (from Google Meet, Zoom, MS Teams bot webhooks)
-	if rawPart, ok := analytics["meeting_participants"]; ok {
-		if partBytes, err := json.Marshal(rawPart); err == nil {
-			var participants []dtos.MeetingParticipant
-			if err := json.Unmarshal(partBytes, &participants); err == nil {
-				for _, p := range participants {
-					trimmed := strings.TrimSpace(p.Name)
-					if trimmed != "" && !seen[trimmed] && !isGenericSpeakerLabel(trimmed) {
-						names = append(names, trimmed)
-						seen[trimmed] = true
-					}
-				}
-			}
+	if participants, ok := unmarshalAnalyticsField[[]dtos.MeetingParticipant](analytics, "meeting_participants"); ok {
+		for _, p := range participants {
+			appendUnique(p.Name)
 		}
 	}
 
-	// 2. Check visual_speakers (from video nametag extraction)
-	if rawVis, ok := analytics["visual_speakers"]; ok {
-		if visBytes, err := json.Marshal(rawVis); err == nil {
-			var visMap map[string]string
-			if err := json.Unmarshal(visBytes, &visMap); err == nil {
-				keys := make([]string, 0, len(visMap))
-				for k := range visMap {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				for _, k := range keys {
-					trimmed := strings.TrimSpace(visMap[k])
-					if trimmed != "" && !seen[trimmed] && !isGenericSpeakerLabel(trimmed) {
-						names = append(names, trimmed)
-						seen[trimmed] = true
-					}
-				}
-			}
+	if visMap, ok := unmarshalAnalyticsField[map[string]string](analytics, "visual_speakers"); ok {
+		keys := make([]string, 0, len(visMap))
+		for k := range visMap {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			appendUnique(visMap[k])
 		}
 	}
 
 	return names
+}
+
+func unmarshalAnalyticsField[T any](analytics models.JSONMap, key string) (T, bool) {
+	var zero T
+	raw, ok := analytics[key]
+	if !ok {
+		return zero, false
+	}
+	rawBytes, err := json.Marshal(raw)
+	if err != nil {
+		return zero, false
+	}
+	var out T
+	if err := json.Unmarshal(rawBytes, &out); err != nil {
+		return zero, false
+	}
+	return out, true
+}
+
+func reassignGhostSegments(segments []dtos.SegmentResult, ghosts map[string]bool) {
+	for i := range segments {
+		lbl := strings.TrimSpace(segments[i].SpeakerLabel)
+		if !ghosts[lbl] {
+			continue
+		}
+		targetLabel, targetName := findAdjacentNonGhostSpeaker(segments, ghosts, i)
+		if targetLabel == "" {
+			continue
+		}
+		segments[i].SpeakerLabel = targetLabel
+		segments[i].SpeakerName = targetName
+	}
+}
+
+func findAdjacentNonGhostSpeaker(segments []dtos.SegmentResult, ghosts map[string]bool, idx int) (string, string) {
+	hasPrev := idx > 0 && !ghosts[segments[idx-1].SpeakerLabel]
+	hasNext := idx < len(segments)-1 && !ghosts[segments[idx+1].SpeakerLabel]
+	if hasPrev && hasNext && segments[idx-1].SpeakerLabel == segments[idx+1].SpeakerLabel {
+		return segments[idx-1].SpeakerLabel, segments[idx-1].SpeakerName
+	}
+	if hasPrev {
+		return segments[idx-1].SpeakerLabel, segments[idx-1].SpeakerName
+	}
+	if hasNext {
+		return segments[idx+1].SpeakerLabel, segments[idx+1].SpeakerName
+	}
+	return "", ""
+}
+
+func seedRosterFromVisualSpeakers(analyticsMap models.JSONMap, rosterMap map[string]dtos.SpeakerRosterItem) {
+	visMap, ok := unmarshalAnalyticsField[map[string]string](analyticsMap, "visual_speakers")
+	if !ok {
+		return
+	}
+	keys := make([]string, 0, len(visMap))
+	for k := range visMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, lbl := range keys {
+		name := strings.TrimSpace(visMap[lbl])
+		if name == "" || isGenericSpeakerLabel(name) {
+			continue
+		}
+		if existing, exists := rosterMap[lbl]; exists {
+			existing.Name = name
+			rosterMap[lbl] = existing
+			continue
+		}
+		rosterMap[lbl] = dtos.SpeakerRosterItem{
+			Label: lbl,
+			Name:  name,
+			Role:  "Participant",
+		}
+	}
+}
+
+func applyLabelMapFallback(
+	cleanJSON string,
+	job diarizeChunkJob,
+	fallback []dtos.SegmentResult,
+	rosterMap map[string]dtos.SpeakerRosterItem,
+	rosterMu *sync.RWMutex,
+) []dtos.SegmentResult {
+	var labelMap map[string]string
+	if err := json.Unmarshal([]byte(cleanJSON), &labelMap); err != nil {
+		return fallback
+	}
+	out := make([]dtos.SegmentResult, len(fallback))
+	copy(out, fallback)
+	for idx := job.startIdx; idx < job.endIdx; idx++ {
+		val, ok := labelMap[strconv.Itoa(idx)]
+		if !ok {
+			val, ok = labelMap[strconv.Itoa(idx-job.startIdx)]
+		}
+		if !ok || strings.TrimSpace(val) == "" {
+			continue
+		}
+		rosterMu.RLock()
+		lbl, name := sttalign.ResolveSpeakerLabelAndName(val, "", rosterMap)
+		rosterMu.RUnlock()
+		relIdx := idx - job.startIdx
+		if sttalign.IsAcousticallyAnchored(out[relIdx], lbl) {
+			continue
+		}
+		out[relIdx].SpeakerLabel = lbl
+		out[relIdx].SpeakerName = name
+	}
+	return out
 }
 
 // mergeConsecutiveSegments combines consecutive segments spoken by the same speaker
@@ -2628,16 +2654,15 @@ func resolveSourceURL(rec *models.Recording) string {
 	}
 	// Fallback heuristic: reconstruct from original_filename if it contains import_<mediaID>.m4a
 	filename := rec.OriginalFilename
-	if strings.HasPrefix(filename, "import_") && strings.HasSuffix(filename, ".m4a") {
-		mediaID := strings.TrimSuffix(strings.TrimPrefix(filename, "import_"), ".m4a")
-		if mediaID != "" {
-			if len(mediaID) == 11 {
-				return fmt.Sprintf("https://www.youtube.com/watch?v=%s", mediaID)
-			}
-			if len(mediaID) >= 25 {
-				return fmt.Sprintf("https://drive.google.com/file/d/%s/view", mediaID)
-			}
-		}
+	if !strings.HasPrefix(filename, "import_") || !strings.HasSuffix(filename, ".m4a") {
+		return ""
+	}
+	mediaID := strings.TrimSuffix(strings.TrimPrefix(filename, "import_"), ".m4a")
+	if len(mediaID) == 11 {
+		return fmt.Sprintf("https://www.youtube.com/watch?v=%s", mediaID)
+	}
+	if len(mediaID) >= 25 {
+		return fmt.Sprintf("https://drive.google.com/file/d/%s/view", mediaID)
 	}
 	return ""
 }

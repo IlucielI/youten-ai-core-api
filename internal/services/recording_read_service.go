@@ -138,15 +138,11 @@ func (s *Service) ListRecordings(ctx context.Context, query dtos.RecordingFilter
 		Offset:    offset,
 	}
 
-	if query.WorkspaceID != nil && *query.WorkspaceID != "" {
-		parsedWS, err := uuid.Parse(*query.WorkspaceID)
-		if err != nil || parsedWS == uuid.Nil {
-			return nil, fmt.Errorf("invalid workspace ID: %q", *query.WorkspaceID)
-		}
-		repoFilter.WorkspaceID = &parsedWS
-	} else if activeWS, ok := ctxmeta.GetWorkspaceID(ctx); ok && activeWS != uuid.Nil {
-		repoFilter.WorkspaceID = &activeWS
+	wsFilter, err := s.resolveRecordingListWorkspaceFilter(ctx, userID, query.WorkspaceID)
+	if err != nil {
+		return nil, err
 	}
+	repoFilter.WorkspaceID = wsFilter
 
 	if query.FolderID != nil && *query.FolderID != "" {
 		fVal := strings.ToLower(strings.TrimSpace(*query.FolderID))
@@ -203,6 +199,42 @@ func (s *Service) ListRecordings(ctx context.Context, query dtos.RecordingFilter
 		Items:      items,
 		Pagination: dtos.NewPaginationMeta(query.Page, query.Limit, total),
 	}, nil
+}
+
+// resolveRecordingListWorkspaceFilter validates workspace access for listing recordings.
+// Explicit query workspace IDs require membership; stale X-Workspace-ID headers are ignored.
+func (s *Service) resolveRecordingListWorkspaceFilter(ctx context.Context, userID uuid.UUID, rawWorkspaceID *string) (*uuid.UUID, error) {
+	trimmed := ""
+	if rawWorkspaceID != nil {
+		trimmed = strings.TrimSpace(*rawWorkspaceID)
+	}
+	if trimmed != "" {
+		parsedWS, err := uuid.Parse(trimmed)
+		if err != nil || parsedWS == uuid.Nil {
+			return nil, constants.ErrBadRequest.Wrap(fmt.Errorf("invalid workspace ID: %q", trimmed))
+		}
+		_, err = s.repo.FindWorkspaceMember(ctx, parsedWS, userID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, constants.ErrWorkspaceAccessDenied
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to verify workspace membership: %w", err)
+		}
+		return &parsedWS, nil
+	}
+
+	activeWS, ok := ctxmeta.GetWorkspaceID(ctx)
+	if !ok || activeWS == uuid.Nil {
+		return nil, nil
+	}
+	_, err := s.repo.FindWorkspaceMember(ctx, activeWS, userID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to verify workspace membership: %w", err)
+	}
+	return &activeWS, nil
 }
 
 // GetSharedRecording retrieves a public read-only recording payload using an active share token.

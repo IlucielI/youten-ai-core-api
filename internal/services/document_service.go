@@ -17,6 +17,7 @@ import (
 	"code-base-golang/internal/models"
 	"code-base-golang/internal/pkg/ctxmeta"
 	"code-base-golang/internal/queue"
+	"code-base-golang/internal/sse"
 )
 
 const defaultDocumentDownloadExpiry = 15 * time.Minute
@@ -398,6 +399,118 @@ func (s *Service) GetDocumentDownloadURL(
 		OriginalFilename: doc.OriginalFilename,
 		MimeType:         doc.MimeType,
 	}, nil
+}
+
+// requireDocument loads a recording by ID and returns constants.ErrNotFound if it does not exist or is not a DOCUMENT.
+func (s *Service) requireDocument(ctx context.Context, id uuid.UUID) (*models.Recording, error) {
+	rec, err := s.repo.FindRecordingByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, constants.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to lookup document: %w", err)
+	}
+	if rec.ItemType != constants.RecordingItemTypeDocument {
+		return nil, constants.ErrNotFound
+	}
+	return rec, nil
+}
+
+// ListDocuments retrieves paginated and filtered documents owned by the authenticated user.
+func (s *Service) ListDocuments(ctx context.Context, query dtos.RecordingFilterQuery) (*dtos.RecordingListResponse, error) {
+	query.ItemType = constants.RecordingItemTypeDocument
+	return s.ListRecordings(ctx, query)
+}
+
+// GetDocumentDetail retrieves detail metadata, extracted segments, and active summary for a document.
+func (s *Service) GetDocumentDetail(ctx context.Context, id uuid.UUID, ownershipToken string) (*dtos.RecordingDetailResponse, error) {
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.GetRecordingDetail(ctx, id, ownershipToken)
+}
+
+// DeleteDocument soft-deletes a document and cleans up its S3 artifacts.
+func (s *Service) DeleteDocument(ctx context.Context, id uuid.UUID, ownershipToken ...string) error {
+	if !ctxmeta.IsAuthenticated(ctx) {
+		return constants.ErrUnauthorized
+	}
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return err
+	}
+	return s.DeleteRecording(ctx, id, ownershipToken...)
+}
+
+// GetDocumentProgress subscribes to real-time SSE pipeline progress for a document.
+func (s *Service) GetDocumentProgress(ctx context.Context, id uuid.UUID, ownershipToken string) (*sse.ProgressEvent, <-chan sse.ProgressEvent, func(), error) {
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return nil, nil, nil, err
+	}
+	return s.GetRecordingProgress(ctx, id, ownershipToken)
+}
+
+// RetryDocument initiates a smart retry of a failed document processing pipeline.
+// Disallows read-only share tokens to prevent unauthenticated state mutation.
+func (s *Service) RetryDocument(ctx context.Context, id uuid.UUID, ownershipToken string) (*dtos.RetryRecordingResponse, error) {
+	doc, err := s.requireDocument(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !s.authorizeRecordingAccess(ctx, doc, ownershipToken, dtos.RecordingAccessPolicy{AllowShareToken: false}) {
+		return nil, constants.ErrForbidden
+	}
+	return s.RetryRecordingPipeline(ctx, id, ownershipToken)
+}
+
+// MoveDocumentFolder reassigns a document to a different folder within its workspace or unassigns it.
+func (s *Service) MoveDocumentFolder(ctx context.Context, id uuid.UUID, req dtos.MoveRecordingRequest) error {
+	if !ctxmeta.IsAuthenticated(ctx) {
+		return constants.ErrUnauthorized
+	}
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return err
+	}
+	return s.MoveRecording(ctx, id, req)
+}
+
+// InitiateDocumentChatStream starts an interactive grounded RAG chat stream for a document.
+func (s *Service) InitiateDocumentChatStream(
+	ctx context.Context,
+	id uuid.UUID,
+	ownershipToken string,
+	req dtos.RecordingChatRequest,
+) (*dtos.RecordingChatStreamResult, error) {
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.InitiateRecordingChatStream(ctx, id, ownershipToken, req)
+}
+
+// CreateDocumentShareLink updates the public sharing state of a document owned by the authenticated user.
+func (s *Service) CreateDocumentShareLink(ctx context.Context, id uuid.UUID, req dtos.ShareToggleRequest) (*dtos.ShareToggleResponse, error) {
+	if !ctxmeta.IsAuthenticated(ctx) {
+		return nil, constants.ErrUnauthorized
+	}
+	if req.IsShareEnabled == nil {
+		return nil, constants.ErrBadRequest
+	}
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.ToggleRecordingShare(ctx, id, req)
+}
+
+// RegenerateDocumentSummary generates a new summary version for a document.
+func (s *Service) RegenerateDocumentSummary(
+	ctx context.Context,
+	id uuid.UUID,
+	ownershipToken string,
+	req dtos.RegenerateSummaryRequest,
+) (*dtos.SummaryVersionResponse, error) {
+	if _, err := s.requireDocument(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.RegenerateSummary(ctx, id, ownershipToken, req)
 }
 
 func (s *Service) resolveActiveWorkspaceID(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {

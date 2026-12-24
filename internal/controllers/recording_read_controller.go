@@ -94,6 +94,10 @@ func (c *Controllers) StreamRecordingProgress(ctx *gin.Context) {
 		c.wrapError(ctx, err)
 		return
 	}
+	c.streamProgressSSE(ctx, id, initial, subCh, unsub)
+}
+
+func (c *Controllers) streamProgressSSE(ctx *gin.Context, id uuid.UUID, initial *sse.ProgressEvent, subCh <-chan sse.ProgressEvent, unsub func()) {
 	defer unsub()
 
 	// Write SSE Response Headers

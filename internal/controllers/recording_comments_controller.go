@@ -98,23 +98,36 @@ func (c *Controllers) DeleteInlineComment(ctx *gin.Context) {
 
 // StreamRecordingChat handles interactive RAG chat streaming via Server-Sent Events (SSE).
 func (c *Controllers) StreamRecordingChat(ctx *gin.Context) {
+	id, req, ownershipToken, ok := c.parseChatStreamRequest(ctx)
+	if !ok {
+		return
+	}
 
-	idParam := ctx.Param("id")
-	id, err := uuid.Parse(idParam)
+	result, err := c.svc.InitiateRecordingChatStream(ctx.Request.Context(), id, ownershipToken, req)
+	if err != nil {
+		c.wrapError(ctx, err)
+		return
+	}
+
+	c.streamChatSSE(ctx, id, result)
+}
+
+func (c *Controllers) parseChatStreamRequest(ctx *gin.Context) (uuid.UUID, dtos.RecordingChatRequest, string, bool) {
+	id, err := uuid.Parse(ctx.Param("id"))
 	if err != nil {
 		c.wrapError(ctx, constants.ErrBadRequest.Wrap(err))
-		return
+		return uuid.Nil, dtos.RecordingChatRequest{}, "", false
 	}
 
 	var req dtos.RecordingChatRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
 		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
-		return
+		return uuid.Nil, dtos.RecordingChatRequest{}, "", false
 	}
 
 	if err := validations.ValidateRecordingChatRequest(&req); err != nil {
 		c.wrapError(ctx, constants.ErrBadRequest.WithMessage(err.Error()))
-		return
+		return uuid.Nil, dtos.RecordingChatRequest{}, "", false
 	}
 
 	ownershipToken := c.extractOwnershipToken(ctx, req.OwnershipToken)
@@ -126,11 +139,10 @@ func (c *Controllers) StreamRecordingChat(ctx *gin.Context) {
 		}
 	}
 
-	result, err := c.svc.InitiateRecordingChatStream(ctx.Request.Context(), id, ownershipToken, req)
-	if err != nil {
-		c.wrapError(ctx, err)
-		return
-	}
+	return id, req, ownershipToken, true
+}
+
+func (c *Controllers) streamChatSSE(ctx *gin.Context, id uuid.UUID, result *dtos.RecordingChatStreamResult) {
 
 	// Write SSE Response Headers
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
